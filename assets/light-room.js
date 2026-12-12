@@ -10,18 +10,16 @@ import {
   Mesh,
   MathUtils,
   Vector3,
-  SpotLight,
-  DirectionalLight,
   LinearFilter,
   HemisphereLight,
   WebGLRenderer,
   Color,
-  Object3D,
   Raycaster,
   PointLight,
   PerspectiveCamera,
   CanvasTexture,
   MeshBasicMaterial,
+  ShaderMaterial,
 } from "./vendor-three-gsap.js";
 
 const REVEAL_HOLD_MS = 950;
@@ -81,9 +79,9 @@ function createDigitPlane(digit) {
   ctx.clearRect(0, 0, 256, 256);
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.shadowColor = "rgba(255, 174, 96, 0.92)";
+  ctx.shadowColor = "rgba(255, 186, 112, 0.92)";
   ctx.shadowBlur = 26;
-  ctx.fillStyle = "#ffe6c4";
+  ctx.fillStyle = "#ffecd2";
   ctx.font = '700 144px "IBM Plex Mono", monospace';
   ctx.fillText(digit, 128, 132);
 
@@ -96,14 +94,63 @@ function createDigitPlane(digit) {
   const mat = new MeshBasicMaterial({
     map: tex,
     transparent: true,
-    opacity: 0.018,
+    opacity: 0.015,
     depthWrite: false,
     toneMapped: false,
   });
   const mesh = new Mesh(new PlaneGeometry(1.15, 1.15), mat);
-  mesh.position.z = 0.05;
+  mesh.position.z = 0.06;
   return { mesh, mat };
 }
+
+/* Single-pass physical spotlight cone shader for 120Hz crisp 2x rendering */
+const WALL_VERTEX = `
+varying vec2 vUv;
+varying vec3 vWorldPos;
+void main() {
+  vUv = uv;
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vWorldPos = wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+
+const WALL_FRAGMENT = `
+uniform sampler2D uMap;
+uniform vec3 uSpotPos;
+uniform vec3 uSpotTarget;
+uniform vec3 uSpotColor;
+uniform float uAmbient;
+varying vec2 vUv;
+varying vec3 vWorldPos;
+
+void main() {
+  vec4 tex = texture2D(uMap, vUv);
+  vec3 toFrag = vWorldPos - uSpotPos;
+  float dist = length(toFrag);
+  vec3 lightDir = toFrag / max(dist, 0.0001);
+  vec3 spotDir = normalize(uSpotTarget - uSpotPos);
+
+  float cosAngle = dot(lightDir, spotDir);
+  // Crisp soft-edged cone (~35 deg outer, creamy penumbra)
+  float cone = smoothstep(0.72, 0.96, cosAngle);
+  float core = smoothstep(0.90, 0.995, cosAngle);
+
+  // Surface facing factor (wall normal is +Z)
+  float ndl = max(0.0, -lightDir.z);
+  float atten = 28.0 / (dist * dist + 5.2);
+
+  // Subtle ambient + warm spotlight illumination + soft core bloom
+  vec3 ambient = tex.rgb * vec3(0.042, 0.044, 0.056) * (uAmbient / 0.045);
+  vec3 lit = tex.rgb * uSpotColor * (cone * 1.15 + core * 0.48) * ndl * atten;
+  vec3 airGlow = uSpotColor * core * 0.065 * atten;
+
+  vec3 col = ambient + lit + airGlow;
+  // Gentle filmic shoulder so highlights stay creamy
+  col = col / (1.0 + col * 0.24);
+  gl_FragColor = vec4(col, 1.0);
+}
+`;
 
 export class LightRoom {
   constructor(canvas) {
@@ -122,6 +169,9 @@ export class LightRoom {
     this.raycaster = new Raycaster();
     this.lampTarget = new Vector3(0, 1, 4.1);
     this.lampCurrent = new Vector3(0, 1, 4.1);
+    this.spotPos = new Vector3(0, 0.65, 4.1);
+    this.spotTarget = new Vector3(0, -2.05, 0);
+    this.spotColor = new Color(0xffc389);
     this.velocity = new Vector3();
     this._tmpVec = new Vector3();
     this._tmpColor = new Color();
@@ -200,10 +250,6 @@ export class LightRoom {
     });
   }
 
-  /**
-   * Bakes the HTML #lightSurface layout into a crisp native CanvasTexture.
-   * Zero SVG foreignObject / html-in-canvas polyfill -> 100% never black, 60fps smooth.
-   */
   bakeWallTexture() {
     const isMobile = innerWidth <= 760;
     const mode = isMobile ? "mobile" : "desktop";
@@ -211,23 +257,23 @@ export class LightRoom {
     this.bakedMode = mode;
 
     const src = this.source;
-    // Temporarily mount offscreen with exact CSS dimensions so getBoundingClientRect is exact
     src.classList.add("is-measuring");
     const rootRect = src.getBoundingClientRect();
     const W = Math.round(rootRect.width) || (isMobile ? 720 : 1440);
     const H = Math.round(rootRect.height) || (isMobile ? 1180 : 900);
-    const dpr = isMobile ? 1.5 : 1.5;
+    // Crisp 2x Retina bake on desktop, lighter 1.4x on mobile
+    const bakeScale = isMobile ? 1.4 : 2.0;
 
     const off = document.createElement("canvas");
-    off.width = Math.round(W * dpr);
-    off.height = Math.round(H * dpr);
+    off.width = Math.round(W * bakeScale);
+    off.height = Math.round(H * bakeScale);
     const ctx = off.getContext("2d");
-    ctx.scale(dpr, dpr);
+    ctx.scale(bakeScale, bakeScale);
 
     // 1. Background + 60px subtle grid
     ctx.fillStyle = "#08080c";
     ctx.fillRect(0, 0, W, H);
-    ctx.strokeStyle = "rgba(255,255,255,0.045)";
+    ctx.strokeStyle = "rgba(242, 236, 225, 0.045)";
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let x = 0; x <= W; x += 60) {
@@ -240,7 +286,7 @@ export class LightRoom {
     }
     ctx.stroke();
 
-    // 2. Orbit circles (.surface-orbit)
+    // 2. Orbit rings (.surface-orbit)
     const orbitEl = src.querySelector(".surface-orbit");
     if (orbitEl) {
       const r = orbitEl.getBoundingClientRect();
@@ -248,13 +294,13 @@ export class LightRoom {
       const cy = r.top - rootRect.top + r.height / 2;
       const rad = r.width / 2;
       ctx.save();
-      ctx.strokeStyle = "rgba(199, 255, 53, 0.32)";
+      ctx.strokeStyle = "rgba(230, 185, 122, 0.3)";
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.arc(cx, cy, rad, 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.strokeStyle = "rgba(103, 232, 255, 0.24)";
+      ctx.strokeStyle = "rgba(242, 236, 225, 0.16)";
       ctx.setLineDash([5, 5]);
       ctx.beginPath();
       ctx.arc(cx, cy, Math.max(20, rad - 55), 0, Math.PI * 2);
@@ -265,7 +311,7 @@ export class LightRoom {
       ctx.restore();
     }
 
-    // 3. Three memory photos (with exact CSS rotation + cover crop) and record their 3D coords
+    // 3. Three memory photos
     const pageW = (W / H) * this.pageHeight;
     const pageH = this.pageHeight;
     const toWorldX = (px) => (px / W - 0.5) * pageW;
@@ -289,7 +335,7 @@ export class LightRoom {
       ctx.fillStyle = "#111";
       ctx.fillRect(-fw / 2, -fh / 2, fw, fh);
       drawCoverImage(ctx, img, -fw / 2, -fh / 2, fw, fh);
-      ctx.strokeStyle = "rgba(255,255,255,0.08)";
+      ctx.strokeStyle = "rgba(242, 236, 225, 0.1)";
       ctx.lineWidth = 1;
       ctx.strokeRect(-fw / 2, -fh / 2, fw, fh);
       ctx.restore();
@@ -343,9 +389,7 @@ export class LightRoom {
         ctx.shadowOffsetY = shadow.y || 0;
       }
       const tx = align === "center" ? x + r.width / 2 : align === "right" ? x + r.width : x;
-      lines.forEach((line, idx) => {
-        ctx.fillText(line, tx, y + idx * lineH);
-      });
+      lines.forEach((line, idx) => ctx.fillText(line, tx, y + idx * lineH));
       ctx.restore();
     };
 
@@ -359,8 +403,7 @@ export class LightRoom {
     if (footSpans[0]) drawTextLines(footSpans[0], { align: "left" });
     if (footSpans[1]) drawTextLines(footSpans[1], { align: "right" });
 
-    // 5. Chat fragments & top records (only if visible at current breakpoint)
-    const fragContainer = src.querySelector(".light-fragments");
+    // 5. Chat fragments & top records
     const drawClusterSpans = (spans) => {
       for (const sp of spans) {
         const cs = getComputedStyle(sp);
@@ -397,6 +440,7 @@ export class LightRoom {
       }
     };
 
+    const fragContainer = src.querySelector(".light-fragments");
     if (fragContainer && getComputedStyle(fragContainer).display !== "none") {
       drawClusterSpans(fragContainer.querySelectorAll("span"));
     }
@@ -405,19 +449,17 @@ export class LightRoom {
       drawClusterSpans(topRec.querySelectorAll("span"));
     }
 
-    // 6. Three primary hidden lines (rendered on top with crisp serif weight)
+    // 6. Three main hidden lines
     for (const p of src.querySelectorAll(".hidden-line")) {
       const cs = getComputedStyle(p);
-      const align = cs.textAlign === "right" ? "right" : "left";
       drawTextLines(p, {
-        align,
-        shadow: { color: "rgba(0, 0, 0, 0.85)", blur: 18, y: 2 },
+        align: cs.textAlign === "right" ? "right" : "left",
+        shadow: { color: "rgba(0, 0, 0, 0.88)", blur: 18, y: 2 },
       });
     }
 
     src.classList.remove("is-measuring");
 
-    // Upload baked canvas as standard Three.js CanvasTexture
     if (this.wallTexture) this.wallTexture.dispose();
     this.wallTexture = new CanvasTexture(off);
     this.wallTexture.colorSpace = SRGBColorSpace;
@@ -426,9 +468,7 @@ export class LightRoom {
     this.wallTexture.generateMipmaps = false;
     this.wallTexture.needsUpdate = true;
 
-    this.page.material.map = this.wallTexture;
-    this.page.material.emissiveMap = this.wallTexture;
-    this.page.material.needsUpdate = true;
+    this.wallMaterial.uniforms.uMap.value = this.wallTexture;
 
     if (this.pageWidth !== pageW) {
       this.page.geometry.dispose();
@@ -436,7 +476,6 @@ export class LightRoom {
       this.pageWidth = pageW;
     }
 
-    // Position the 3D secret digits cleanly on top of each photo corner
     for (const item of this.secretDigits) {
       const m = spotMetrics.get(item.digit);
       if (!m) continue;
@@ -451,33 +490,38 @@ export class LightRoom {
   }
 
   buildScene() {
+    const isMobile = innerWidth <= 760;
     this.renderer = new WebGLRenderer({
       canvas: this.canvas,
-      antialias: true,
+      antialias: !isMobile,
       alpha: false,
       powerPreference: "high-performance",
     });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, innerWidth < 720 ? 1.25 : 1.5));
+    // Desktop 2x Retina priority, mobile 1.25x smooth fallback
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, isMobile ? 1.25 : 2));
     this.renderer.outputColorSpace = SRGBColorSpace;
-    this.renderer.toneMapping = 4;
-    this.renderer.toneMappingExposure = 0.78;
-    this.renderer.setClearColor(0x020207, 1);
+    this.renderer.setClearColor(0x040408, 1);
 
     this.scene = new Scene();
     this.camera = new PerspectiveCamera(38, 1, 0.1, 60);
     this.camera.position.set(0, 0, 14.8);
 
-    const pageMat = new MeshStandardMaterial({
-      emissive: 0xffffff,
-      emissiveIntensity: 0.022,
-      roughness: 0.88,
-      metalness: 0.02,
-      color: 0xffffff,
+    // Single-pass GLSL spotlight wall material (huge 120Hz GPU savings)
+    this.wallMaterial = new ShaderMaterial({
+      uniforms: {
+        uMap: { value: null },
+        uSpotPos: { value: this.spotPos },
+        uSpotTarget: { value: this.spotTarget },
+        uSpotColor: { value: this.spotColor },
+        uAmbient: { value: 0.045 },
+      },
+      vertexShader: WALL_VERTEX,
+      fragmentShader: WALL_FRAGMENT,
     });
-    this.page = new Mesh(new PlaneGeometry(16, 10), pageMat);
+    this.page = new Mesh(new PlaneGeometry(16, 10), this.wallMaterial);
     this.scene.add(this.page);
 
-    // 3D secret digits overlaid cleanly at photo corners (zero texture rebuild during drag)
+    // 3D secret digits overlaid cleanly at photo corners
     this.secretDigits = SECRET_SPOTS.map((spot) => {
       const { mesh, mat } = createDigitPlane(spot.digit);
       this.scene.add(mesh);
@@ -494,44 +538,38 @@ export class LightRoom {
       };
     });
 
-    // Original ambient & fill lighting
-    this.scene.add(new HemisphereLight(0x35415c, 0x010103, 0.105));
-    const fill = new DirectionalLight(0x596db8, 0.08);
-    fill.position.set(-3, 5, 8);
-    this.scene.add(fill);
+    // Lightweight lights purely to sculpt the 3D metal lamp shade
+    this.scene.add(new HemisphereLight(0x52586c, 0x050508, 0.45));
+    this.bulbLight = new PointLight(0xffb574, 2.2, 4.0, 2);
+    this.scene.add(this.bulbLight);
 
-    // Original 3D hanging lamp (cord + shade + glowing bulb)
+    // Original 3D hanging metal lamp
     this.lamp = new Group();
     const cord = new Mesh(
-      new CylinderGeometry(0.018, 0.018, 2.6, 10),
-      new MeshStandardMaterial({ color: 0x15151a, roughness: 0.45, metalness: 0.8 })
+      new CylinderGeometry(0.018, 0.018, 2.8, 10),
+      new MeshStandardMaterial({ color: 0x16161c, roughness: 0.45, metalness: 0.8 })
     );
-    cord.position.y = 1.3;
+    cord.position.y = 1.4;
     const shade = new Mesh(
       new CylinderGeometry(0.2, 0.72, 0.46, 48, 1, true),
-      new MeshStandardMaterial({ color: 0x15151a, roughness: 0.25, metalness: 0.85, side: 2 })
+      new MeshStandardMaterial({ color: 0x18181f, roughness: 0.24, metalness: 0.86, side: 2 })
     );
     shade.position.y = -0.15;
     const bulb = new Mesh(
       new SphereGeometry(0.13, 24, 16),
-      new MeshStandardMaterial({ color: 0xffe9bc, emissive: 0xff9a43, emissiveIntensity: 1.45 })
+      new MeshBasicMaterial({ color: 0xfff0ce })
     );
     bulb.position.y = -0.33;
     this.lamp.add(cord, shade, bulb);
     this.scene.add(this.lamp);
-
-    // Original warm 3D spotlight + soft point light
-    this.spot = new SpotLight(0xffc389, 105, 22, MathUtils.degToRad(33), 0.68, 2);
-    this.point = new PointLight(0xffa77c, 0.46, 3.3, 2);
-    this.spotTarget = new Object3D();
-    this.scene.add(this.spot, this.point, this.spotTarget);
-    this.spot.target = this.spotTarget;
   }
 
   updateCameraFit() {
     if (!this.renderer || !this.pageWidth) return;
     const w = innerWidth;
     const h = innerHeight;
+    const isMobile = w <= 760;
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, isMobile ? 1.25 : 2));
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     const vFov = MathUtils.degToRad(this.camera.fov);
@@ -631,44 +669,42 @@ export class LightRoom {
   render = () => {
     if (!this.running || !this.renderer) return;
     const now = performance.now();
-    const dt = Math.min(0.033, (now - this.clock) / 1000 || 0.016);
+    const dt = Math.min(0.033, (now - this.clock) / 1000 || 0.0083);
     this.clock = now;
 
-    // Original pendulum + gravity physics when released
+    // Frame-rate independent pendulum physics (identical feel on 60Hz & 120Hz)
     if (!this.dragging) {
       this.velocity.y -= 1.8 * dt;
-      this.velocity.multiplyScalar(0.985);
+      this.velocity.multiplyScalar(Math.exp(-0.92 * dt));
       this.lampTarget.addScaledVector(this.velocity, dt * 26);
-      this.lampTarget.x += (0 - this.lampTarget.x) * 0.0025;
-      this.lampTarget.y += (1.4 - this.lampTarget.y) * 0.003;
+      this.lampTarget.x += (0 - this.lampTarget.x) * (1 - Math.exp(-0.15 * dt));
+      this.lampTarget.y += (1.4 - this.lampTarget.y) * (1 - Math.exp(-0.18 * dt));
       const maxX = Math.max(3.6, this.pageWidth * 0.42);
       this.lampTarget.x = MathUtils.clamp(this.lampTarget.x, -maxX, maxX);
       this.lampTarget.y = MathUtils.clamp(this.lampTarget.y, -2.5, 4.5);
     }
 
-    this.lampCurrent.lerp(this.lampTarget, this.dragging ? 0.18 : 0.075);
+    const followAlpha = 1 - Math.exp(-(this.dragging ? 12.0 : 4.8) * dt);
+    this.lampCurrent.lerp(this.lampTarget, followAlpha);
     this.lamp.position.copy(this.lampCurrent);
 
+    const rotAlpha = 1 - Math.exp(-5.0 * dt);
     const rotX = (this.lampTarget.y - this.lampCurrent.y) * 0.14;
     const rotZ = -(this.lampTarget.x - this.lampCurrent.x) * 0.11;
-    this.lamp.rotation.x += (rotX - this.lamp.rotation.x) * 0.08;
-    this.lamp.rotation.z += (rotZ - this.lamp.rotation.z) * 0.08;
+    this.lamp.rotation.x += (rotX - this.lamp.rotation.x) * rotAlpha;
+    this.lamp.rotation.z += (rotZ - this.lamp.rotation.z) * rotAlpha;
 
-    this.spot.position.set(this.lampCurrent.x, this.lampCurrent.y - 0.35, this.lampCurrent.z);
-    this.point.position.copy(this.spot.position);
-    this.spotTarget.position.set(this.lampCurrent.x * 0.98, this.lampCurrent.y - 3.05, 0);
+    this.spotPos.set(this.lampCurrent.x, this.lampCurrent.y - 0.35, this.lampCurrent.z);
+    this.spotTarget.set(this.lampCurrent.x * 0.98, this.lampCurrent.y - 3.05, 0);
+    this.bulbLight.position.copy(this.spotPos);
 
     this.updateSecretDigits(dt, now);
 
-    const targetEmissive = this.secretCodeFound ? 0.062 : 0.022;
-    this.page.material.emissiveIntensity +=
-      (targetEmissive - this.page.material.emissiveIntensity) * (1 - Math.exp(-dt * 2.6));
-
-    // Original horizontal hue shift of the 3D spotlight
+    // Subtle warm-to-cool spotlight color shift across the wall
     const hueT = MathUtils.clamp(this.lampCurrent.x / 12 + 0.5, 0, 1);
-    this._tmpColor.setHSL(0.02 + hueT * 0.7, 0.82, 0.68);
-    this.spot.color.lerp(this._tmpColor, 0.035);
-    this.point.color.copy(this.spot.color);
+    this._tmpColor.setHSL(0.06 + hueT * 0.54, 0.62, 0.72);
+    this.spotColor.lerp(this._tmpColor, 1 - Math.exp(-2.2 * dt));
+    this.bulbLight.color.copy(this.spotColor);
 
     this.renderer.render(this.scene, this.camera);
     if (this.active) {
@@ -684,8 +720,8 @@ export class LightRoom {
 
     for (const item of this.secretDigits) {
       const dist = Math.hypot(
-        (this.spotTarget.position.x - item.x) / item.radiusX,
-        (this.spotTarget.position.y - item.y) / item.radiusY
+        (this.spotTarget.x - item.x) / item.radiusX,
+        (this.spotTarget.y - item.y) / item.radiusY
       );
       const light = MathUtils.clamp(1 - dist, 0, 1);
       const lit = light > 0.32;
@@ -705,8 +741,7 @@ export class LightRoom {
       }
 
       const reveal = item.found ? 1 : item.progress ** 1.3;
-      const opacity = MathUtils.clamp(0.015 + light * 0.25 + reveal * 0.94, 0, 1);
-      item.mat.opacity = opacity;
+      item.mat.opacity = MathUtils.clamp(0.014 + light * 0.24 + reveal * 0.94, 0, 1);
       item.mesh.scale.setScalar(0.92 + reveal * 0.14);
     }
 

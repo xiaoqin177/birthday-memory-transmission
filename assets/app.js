@@ -13,35 +13,14 @@ import {
   Points,
   Mesh,
   PlaneGeometry,
-  InstancedMesh,
-  MeshLambertMaterial,
-  Object3D,
   SRGBColorSpace,
-  FogExp2,
-  MeshBasicMaterial,
   TextureLoader,
-  HemisphereLight,
-  DirectionalLight,
-  MeshPhysicalMaterial,
-  MeshStandardMaterial,
-  BoxGeometry,
-  Matrix4,
-  Quaternion,
-  Euler,
-  CylinderGeometry,
-  PointLight,
-  Group,
-  SphereGeometry,
-  TubeGeometry,
-  CatmullRomCurve3,
   LineBasicMaterial,
   LineSegments,
-  PointsMaterial,
-  Line,
+  LinearFilter,
 } from "./vendor-three-gsap.js";
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
-const easeOutCubic = (v) => 1 - (1 - clamp01(v)) ** 3;
 const easeInOutCubic = (v) => (v < 0.5 ? 4 * v * v * v : 1 - (-2 * v + 2) ** 3 / 2);
 const invLerp = (v, start, dur) => clamp01((v - start) / dur);
 
@@ -50,25 +29,30 @@ function createRng(seed) {
   return () => ((s = (s * 1664525 + 1013904223) >>> 0), s / 4294967296);
 }
 
-/* ---------------- 1. Background Atmosphere (pauses when obscured) ---------------- */
+/* ==========================================================================
+   1. AtmosphereScene — Warm Film Dust (Runs ONLY during Phase 01 Portal)
+   ========================================================================== */
 class AtmosphereScene {
   constructor(canvas) {
     this.canvas = canvas;
     this.active = false;
     this.pointer = new Vector2(0, 0);
     this.target = new Vector2(0, 0);
+    this.frame = 0;
+    this.lastFrameAt = 0;
+    this.startedAt = performance.now();
+
+    const isMobile = innerWidth <= 760;
     this.renderer = new WebGLRenderer({
       canvas,
       alpha: true,
       antialias: false,
       powerPreference: "high-performance",
     });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.25));
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, isMobile ? 1.25 : 2));
     this.scene = new Scene();
     this.camera = new PerspectiveCamera(45, 1, 0.1, 100);
     this.camera.position.z = 8;
-    this.startedAt = performance.now();
-    this.frame = 0;
 
     this.boundResize = () => this.resize();
     this.boundPointerMove = (e) => {
@@ -85,16 +69,18 @@ class AtmosphereScene {
   }
 
   build() {
-    const count = innerWidth < 700 ? 600 : 1200;
+    const isMobile = innerWidth <= 760;
+    const count = isMobile ? 550 : 1400;
     const pos = new Float32Array(count * 3);
     const size = new Float32Array(count);
+    const rand = createRng(20260729);
     for (let i = 0; i < count; i++) {
-      const r = 2.2 + Math.random() * 7;
-      const a = Math.random() * Math.PI * 2;
-      pos[i * 3] = Math.cos(a) * r + (Math.random() - 0.5) * 2;
-      pos[i * 3 + 1] = Math.sin(a) * r * 0.58 + (Math.random() - 0.5) * 2;
-      pos[i * 3 + 2] = (Math.random() - 0.5) * 8;
-      size[i] = Math.random();
+      const r = 1.8 + rand() * 7.6;
+      const a = rand() * Math.PI * 2;
+      pos[i * 3] = Math.cos(a) * r + (rand() - 0.5) * 2.2;
+      pos[i * 3 + 1] = Math.sin(a) * r * 0.58 + (rand() - 0.5) * 2.0;
+      pos[i * 3 + 2] = (rand() - 0.5) * 8;
+      size[i] = rand();
     }
     const geo = new BufferGeometry();
     geo.setAttribute("position", new BufferAttribute(pos, 3));
@@ -106,50 +92,41 @@ class AtmosphereScene {
       blending: 2,
       uniforms: {
         uTime: { value: 0 },
-        uColor: { value: new Color(0x6c8cff) },
+        uPixelRatio: { value: Math.min(devicePixelRatio || 1, isMobile ? 1.25 : 2) },
       },
-      vertexShader: `attribute float aSize; uniform float uTime; varying float vAlpha; void main(){
-        vec3 p=position; float wave=sin(uTime*.25+p.x*.55+p.y*.3); p.z+=wave*.16;
-        vec4 mv=modelViewMatrix*vec4(p,1.); gl_PointSize=(1.4+aSize*3.2)*(10./-mv.z);
-        gl_Position=projectionMatrix*mv; vAlpha=.18+aSize*.6;
-      }`,
-      fragmentShader: `uniform vec3 uColor; varying float vAlpha; void main(){
-        vec2 uv=gl_PointCoord-.5; float d=length(uv); float a=smoothstep(.5,0.,d)*vAlpha;
-        vec3 c=mix(uColor*.72,uColor*1.28,gl_PointCoord.x); gl_FragColor=vec4(c,a);
-      }`,
+      vertexShader: `
+        attribute float aSize;
+        uniform float uTime;
+        uniform float uPixelRatio;
+        varying float vAlpha;
+        varying float vWarm;
+        void main() {
+          vec3 p = position;
+          float wave = sin(uTime * 0.22 + p.x * 0.5 + p.y * 0.32);
+          p.z += wave * 0.18;
+          p.y += cos(uTime * 0.16 + p.x * 0.4) * 0.08;
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          gl_PointSize = (1.3 + aSize * 2.8) * uPixelRatio * (9.5 / max(1.0, -mv.z));
+          gl_Position = projectionMatrix * mv;
+          vAlpha = 0.14 + aSize * 0.44;
+          vWarm = aSize;
+        }
+      `,
+      fragmentShader: `
+        varying float vAlpha;
+        varying float vWarm;
+        void main() {
+          vec2 uv = gl_PointCoord - 0.5;
+          float d = length(uv);
+          float a = smoothstep(0.5, 0.0, d);
+          vec3 c = mix(vec3(0.84, 0.78, 0.72), vec3(0.96, 0.76, 0.50), vWarm);
+          gl_FragColor = vec4(c, a * a * vAlpha);
+        }
+      `,
     });
+    this.pointsMat = mat;
     this.points = new Points(geo, mat);
     this.scene.add(this.points);
-
-    const plane = new Mesh(
-      new PlaneGeometry(18, 12),
-      new ShaderMaterial({
-        transparent: true,
-        depthWrite: false,
-        uniforms: {
-          uTime: { value: 0 },
-          uPointer: { value: this.pointer },
-        },
-        vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
-        fragmentShader: `uniform float uTime; uniform vec2 uPointer; varying vec2 vUv;
-          float n(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
-          void main(){
-            vec2 p=vUv-.5; float glow=.14/(length(p-uPointer*.12)+.08);
-            float bands=sin((p.x+p.y*.5+uTime*.012)*26.)*.5+.5;
-            float grain=n(vUv*900.+uTime);
-            vec3 col=mix(vec3(.01,.015,.03),vec3(.1,.01,.18),bands*.12)+vec3(.02,.13,.2)*glow*.18;
-            gl_FragColor=vec4(col,.68+grain*.025);
-          }`,
-      })
-    );
-    plane.position.z = -3;
-    this.scene.add(plane);
-    this.plane = plane;
-  }
-
-  setPhase(index) {
-    const colors = [0x6c8cff, 0xc127ff, 0xff4d7d, 0xffc38a];
-    this.points.material.uniforms.uColor.value.set(colors[index] || colors[0]);
   }
 
   setActive(active) {
@@ -157,6 +134,7 @@ class AtmosphereScene {
     this.active = active;
     this.canvas.style.visibility = active ? "visible" : "hidden";
     if (active && !document.hidden) {
+      this.lastFrameAt = performance.now();
       if (!this.frame) this.render();
     } else if (this.frame) {
       cancelAnimationFrame(this.frame);
@@ -172,10 +150,17 @@ class AtmosphereScene {
       }
       return;
     }
-    if (this.active && !this.frame) this.render();
+    if (this.active && !this.frame) {
+      this.lastFrameAt = performance.now();
+      this.render();
+    }
   }
 
   resize() {
+    const isMobile = innerWidth <= 760;
+    const dpr = Math.min(devicePixelRatio || 1, isMobile ? 1.25 : 2);
+    this.renderer.setPixelRatio(dpr);
+    this.pointsMat.uniforms.uPixelRatio.value = dpr;
     this.camera.aspect = innerWidth / innerHeight;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(innerWidth, innerHeight, false);
@@ -186,19 +171,27 @@ class AtmosphereScene {
       this.frame = 0;
       return;
     }
-    const t = (performance.now() - this.startedAt) / 1000;
-    this.pointer.lerp(this.target, 0.035);
-    this.points.material.uniforms.uTime.value = t;
-    this.plane.material.uniforms.uTime.value = t;
-    this.points.rotation.z = t * 0.008;
-    this.points.rotation.x += (this.pointer.y * 0.08 - this.points.rotation.x) * 0.03;
-    this.points.rotation.y += (this.pointer.x * 0.1 - this.points.rotation.y) * 0.03;
+    const now = performance.now();
+    const dt = Math.min(0.033, (now - this.lastFrameAt) / 1000 || 0.0083);
+    this.lastFrameAt = now;
+    const t = (now - this.startedAt) / 1000;
+
+    const pAlpha = 1 - Math.exp(-2.2 * dt);
+    const rAlpha = 1 - Math.exp(-1.9 * dt);
+    this.pointer.lerp(this.target, pAlpha);
+    this.pointsMat.uniforms.uTime.value = t;
+    this.points.rotation.z = t * 0.006;
+    this.points.rotation.x += (this.pointer.y * 0.08 - this.points.rotation.x) * rAlpha;
+    this.points.rotation.y += (this.pointer.x * 0.1 - this.points.rotation.y) * rAlpha;
+
     this.renderer.render(this.scene, this.camera);
     this.frame = requestAnimationFrame(this.render);
   };
 }
 
-/* ---------------- 2. Memory Field (idle-skip + viewport cull) ---------------- */
+/* ==========================================================================
+   2. MemoryField — 120Hz Frame-Rate-Independent Draggable Infinite Grid
+   ========================================================================== */
 class MemoryField {
   constructor({ el, sources, onFocus }) {
     this.el = el;
@@ -207,11 +200,11 @@ class MemoryField {
     this.active = false;
     this.items = [];
     this.frame = 0;
+    this.lastFrameAt = 0;
     this.resizeFrame = 0;
     this.needsLayout = true;
     this.lastSize = { width: 0, height: 0 };
     this.scroll = {
-      ease: 0.075,
       current: { x: 0, y: 0 },
       target: { x: 0, y: 0 },
       last: { x: 0, y: 0 },
@@ -254,6 +247,7 @@ class MemoryField {
     this.active = active;
     if (active) {
       this.needsLayout = true;
+      this.lastFrameAt = performance.now();
       if (!this.frame) this.frame = requestAnimationFrame(this.render);
     } else if (this.frame) {
       cancelAnimationFrame(this.frame);
@@ -304,13 +298,15 @@ class MemoryField {
       source: this.sources[i % this.sources.length],
     }));
 
+    const frag = document.createDocumentFragment();
     for (const d of mapped) {
       for (const ox of [0, this.tile.w]) {
         for (const oy of [0, this.tile.h]) {
-          this.createItem(d, ox, oy);
+          this.createItem(d, ox, oy, frag);
         }
       }
     }
+    this.el.append(frag);
 
     this.wrapW = this.tile.w * 2;
     this.wrapH = this.tile.h * 2;
@@ -322,12 +318,12 @@ class MemoryField {
 
     gsap.fromTo(
       this.items.map((item) => item.wrapper),
-      { scale: 0.78, opacity: 0 },
-      { scale: 1, opacity: 1, duration: 1.4, stagger: { each: 0.015, from: "random" }, ease: "expo.out" }
+      { scale: 0.84, opacity: 0 },
+      { scale: 1, opacity: 1, duration: 1.15, stagger: { each: 0.012, from: "random" }, ease: "expo.out" }
     );
   }
 
-  createItem(d, ox, oy) {
+  createItem(d, ox, oy, parent) {
     const article = document.createElement("article");
     article.className = "grid-item";
     const primary = ox === 0 && oy === 0;
@@ -368,7 +364,7 @@ class MemoryField {
       });
     }
 
-    this.el.append(article);
+    parent.append(article);
     this.items.push({
       el: article,
       wrapper: core,
@@ -381,14 +377,15 @@ class MemoryField {
       extraX: 0,
       extraY: 0,
       ease: 0.55 + Math.random() * 0.45,
+      visible: true,
     });
   }
 
   onWheel(e) {
     if (!this.active) return;
     e.preventDefault();
-    this.scroll.target.x -= e.deltaX * 0.42;
-    this.scroll.target.y -= e.deltaY * 0.42;
+    this.scroll.target.x -= e.deltaX * 0.45;
+    this.scroll.target.y -= e.deltaY * 0.45;
     this.needsLayout = true;
   }
 
@@ -436,11 +433,13 @@ class MemoryField {
     }
   }
 
-  render() {
+  render(now) {
     if (!this.active) {
       this.frame = 0;
       return;
     }
+    const dt = Math.min(0.033, (now - this.lastFrameAt) / 1000 || 0.0083);
+    this.lastFrameAt = now;
 
     const s = this.scroll;
     const moveDiff =
@@ -452,23 +451,31 @@ class MemoryField {
       Math.abs(this.pointer.y - this.pointer.cy) * 100 +
       Math.abs(this.pointer.pressed - this.pointer.cPressed) * 100;
 
-    if (this.needsLayout || this.drag.active || moveDiff > 0.08) {
+    if (this.needsLayout || this.drag.active || moveDiff > 0.06) {
       this.needsLayout = false;
-      s.current.x += (s.target.x - s.current.x) * s.ease;
-      s.current.y += (s.target.y - s.current.y) * s.ease;
-      s.delta.x += (s.current.x - s.last.x - s.delta.x) * 0.055;
-      s.delta.y += (s.current.y - s.last.y - s.delta.y) * 0.055;
-      this.pointer.cx += (this.pointer.x - this.pointer.cx) * 0.045;
-      this.pointer.cy += (this.pointer.y - this.pointer.cy) * 0.045;
-      this.pointer.cPressed += (this.pointer.pressed - this.pointer.cPressed) * 0.065;
+      // Frame-rate independent exponential smoothing (identical feel at 60Hz & 120Hz)
+      const scrollAlpha = 1 - Math.exp(-5.0 * dt);
+      const deltaAlpha = 1 - Math.exp(-3.6 * dt);
+      const ptrAlpha = 1 - Math.exp(-3.0 * dt);
+      const pressAlpha = 1 - Math.exp(-4.5 * dt);
+
+      s.current.x += (s.target.x - s.current.x) * scrollAlpha;
+      s.current.y += (s.target.y - s.current.y) * scrollAlpha;
+      const vx = (s.current.x - s.last.x) / Math.max(0.004, dt) / 60;
+      const vy = (s.current.y - s.last.y) / Math.max(0.004, dt) / 60;
+      s.delta.x += (vx - s.delta.x) * deltaAlpha;
+      s.delta.y += (vy - s.delta.y) * deltaAlpha;
+      this.pointer.cx += (this.pointer.x - this.pointer.cx) * ptrAlpha;
+      this.pointer.cy += (this.pointer.y - this.pointer.cy) * ptrAlpha;
+      this.pointer.cPressed += (this.pointer.pressed - this.pointer.cPressed) * pressAlpha;
 
       const dirX = s.current.x > s.last.x ? 1 : -1;
       const dirY = s.current.y > s.last.y ? 1 : -1;
-      const imgScale = (1.12 + this.pointer.cPressed * 0.12).toFixed(3);
+      const imgScale = (1.12 + this.pointer.cPressed * 0.09).toFixed(3);
 
       for (const item of this.items) {
-        const px = s.delta.x * 4.5 * item.ease + (this.pointer.cx - 0.5) * item.w * 0.25;
-        const py = s.delta.y * 4.5 * item.ease + (this.pointer.cy - 0.5) * item.h * 0.25;
+        const px = s.delta.x * 4.2 * item.ease + (this.pointer.cx - 0.5) * item.w * 0.22;
+        const py = s.delta.y * 4.2 * item.ease + (this.pointer.cy - 0.5) * item.h * 0.22;
         let x = item.x + s.current.x + item.extraX + px;
         let y = item.y + s.current.y + item.extraY + py;
 
@@ -480,15 +487,24 @@ class MemoryField {
         x = item.x + s.current.x + item.extraX + px;
         y = item.y + s.current.y + item.extraY + py;
 
-        const rot = Math.max(-8, Math.min(8, s.delta.x * 0.055)) * item.ease;
-        item.el.style.transform = `translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,0) rotate(${rot.toFixed(2)}deg)`;
-
-        const inView = x + item.w > -120 && x < this.winW + 120 && y + item.h > -120 && y < this.winH + 120;
-        if (inView) {
-          const tx = (-(this.pointer.cx - 0.5) * 4 * item.ease).toFixed(2);
-          const ty = (-(this.pointer.cy - 0.5) * 4 * item.ease).toFixed(2);
-          item.image.style.transform = `scale(${imgScale}) translate3d(${tx}%,${ty}%,0)`;
+        const inView = x + item.w > -140 && x < this.winW + 140 && y + item.h > -140 && y < this.winH + 140;
+        if (!inView) {
+          if (item.visible) {
+            item.visible = false;
+            item.el.style.visibility = "hidden";
+          }
+          continue;
         }
+        if (!item.visible) {
+          item.visible = true;
+          item.el.style.visibility = "visible";
+        }
+
+        const rot = Math.max(-7, Math.min(7, s.delta.x * 0.05)) * item.ease;
+        item.el.style.transform = `translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,0) rotate(${rot.toFixed(2)}deg)`;
+        const tx = (-(this.pointer.cx - 0.5) * 3.6 * item.ease).toFixed(2);
+        const ty = (-(this.pointer.cy - 0.5) * 3.6 * item.ease).toFixed(2);
+        item.image.style.transform = `scale(${imgScale}) translate3d(${tx}%,${ty}%,0)`;
       }
 
       s.last.x = s.current.x;
@@ -499,72 +515,321 @@ class MemoryField {
   }
 }
 
-/* ---------------- 3. Rain Walk Finale (lazy WebGL + zero per-frame GC) ---------------- */
-function createUnitBoxGeo() {
-  const geo = new BufferGeometry();
-  geo.setAttribute(
-    "position",
-    new Float32BufferAttribute(
-      [
-        -0.5, -0.5, 0.5, 0.5, -0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, -0.5, 0.5, 0.5, -0.5, -0.5, 0.5, 0.5, -0.5, -0.5,
-        -0.5, -0.5, -0.5, -0.5, 0.5, -0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, 0.5,
-        0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, -0.5, -0.5, -0.5, -0.5, -0.5, 0.5, 0.5, 0.5, -0.5, 0.5, -0.5, 0.5, 0.5,
-        -0.5, -0.5, 0.5, 0.5, -0.5, 0.5, 0.5, 0.5, 0.5, -0.5, 0.5, 0.5, 0.5, -0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, 0.5,
-        0.5, -0.5, -0.5, 0.5, 0.5, 0.5, 0.5, 0.5,
-      ],
-      3
-    )
-  );
-  geo.setAttribute(
-    "normal",
-    new Float32BufferAttribute(
-      [
-        0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0,
-        -1, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1,
-        0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0,
-      ],
-      3
-    )
-  );
-  return geo;
+/* ==========================================================================
+   3. StormFinale — 100% GPU-Shader Cinematic Rain Walk & Soft-Glow Fireworks
+      Zero blocky 3D props, zero CPU particle loops, native 120Hz uncapped!
+   ========================================================================== */
+const BACKDROP_VERT = `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = vec4(position.xy, 0.999, 1.0);
+}
+`;
+
+const BACKDROP_FRAG = `
+uniform sampler2D uAlley;
+uniform sampler2D uCloud;
+uniform float uAlleyReady;
+uniform float uCloudReady;
+uniform float uAspect;
+uniform float uTime;
+uniform float uLookUp;
+uniform float uLightning;
+uniform float uFwGlow;
+uniform vec2 uFwCenter;
+uniform vec3 uFwColor;
+varying vec2 vUv;
+
+vec2 coverUv(vec2 uv, float imgAspect, float viewAspect) {
+  vec2 res = uv - 0.5;
+  if (viewAspect > imgAspect) {
+    res.y *= imgAspect / viewAspect;
+  } else {
+    res.x *= viewAspect / imgAspect;
+  }
+  return res + 0.5;
 }
 
-function createCityMesh(blocks) {
-  const mesh = new InstancedMesh(createUnitBoxGeo(), new MeshLambertMaterial({ vertexColors: true }), blocks.length);
-  const dummy = new Object3D();
-  blocks.forEach((b, i) => {
-    dummy.position.set(b.x, b.height / 2, b.z);
-    dummy.scale.set(b.width, b.height, b.depth);
-    dummy.updateMatrix();
-    mesh.setMatrixAt(i, dummy.matrix);
-    mesh.setColorAt(i, new Color(b.color));
-  });
-  mesh.instanceMatrix.needsUpdate = true;
-  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  return mesh;
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
 }
 
-const TIMELINE = Object.freeze({
-  lookUpStart: 5.06,
-  lookUpDuration: 1.05,
-  umbrellaStart: 5.1,
-  umbrellaDuration: 0.98,
-  fireworkLaunchStart: 6.35,
-  fireworkLaunchDuration: 1.95,
-  fireworkVisibleProgress: 0.08,
-});
+void main() {
+  // Subtle walking zoom & breathing sway during rain walk (0..5s)
+  float walkProgress = clamp(uTime / 5.4, 0.0, 1.0);
+  float walkZoom = 1.0 + walkProgress * 0.13 + uLookUp * 0.05;
+  float bob = sin(uTime * 3.6) * 0.0045 * (1.0 - uLookUp);
+  float sway = sin(uTime * 1.45) * 0.005 * (1.0 - uLookUp * 0.5);
 
-function sampleTimeline(t) {
-  const lookUp = easeInOutCubic(invLerp(t, TIMELINE.lookUpStart, TIMELINE.lookUpDuration));
-  const umbrellaSweep = easeInOutCubic(invLerp(t, TIMELINE.umbrellaStart, TIMELINE.umbrellaDuration));
-  const fireworkLaunchProgress = invLerp(t, TIMELINE.fireworkLaunchStart, TIMELINE.fireworkLaunchDuration);
-  return {
-    lookUp,
-    umbrellaSweep,
-    fireworkLaunchProgress,
-    fireworkVisible: fireworkLaunchProgress > TIMELINE.fireworkVisibleProgress,
-  };
+  // Camera tilts smoothly upward toward the night sky at t=5.06s
+  vec2 uv = coverUv(vUv, 1.6, uAspect);
+  uv = (uv - 0.5) / walkZoom + 0.5;
+  uv.x += sway;
+  uv.y += bob;
+
+  // Alley photo scrolls smoothly downward as we tilt our head up to the open sky
+  vec2 alleyUv = uv;
+  alleyUv.y += uLookUp * 0.36;
+  float inAlley = smoothstep(0.995, 0.74, alleyUv.y) * smoothstep(0.0, 0.04, alleyUv.y);
+  vec2 clampedAlleyUv = clamp(alleyUv, vec2(0.002), vec2(0.998));
+
+  vec3 alleyCol = vec3(0.02, 0.035, 0.055);
+  if (uAlleyReady > 0.5) {
+    alleyCol = texture2D(uAlley, clampedAlleyUv).rgb;
+  }
+
+  // Deep atmospheric night sky dome above the alley
+  float skyGrad = smoothstep(0.0, 1.0, vUv.y);
+  vec3 skyCol = mix(vec3(0.025, 0.04, 0.072), vec3(0.009, 0.017, 0.036), skyGrad);
+
+  // Soft circular distant stars (never blocky grid squares)
+  vec2 starCell = vUv * vec2(170.0, 96.0);
+  vec2 starId = floor(starCell);
+  vec2 starUv = fract(starCell);
+  float starSeed = hash21(starId);
+  if (starSeed > 0.972) {
+    vec2 starPos = vec2(fract(starSeed * 31.7), fract(starSeed * 71.3)) * 0.6 + 0.2;
+    float dStar = length(starUv - starPos);
+    float dotStar = smoothstep(0.18, 0.0, dStar);
+    float twinkle = 0.5 + 0.5 * sin(uTime * (1.8 + starSeed * 5.0) + starSeed * 40.0);
+    skyCol += vec3(0.82, 0.85, 0.94) * dotStar * dotStar * twinkle * 0.55 * uLookUp * smoothstep(0.32, 0.92, vUv.y);
+  }
+
+  // Blend alley smoothly into deep sky horizon as we look up (zero bottom edge streaking)
+  float alleyMask = mix(1.0, smoothstep(0.54, 0.14, vUv.y) * inAlley, uLookUp);
+  vec3 base = mix(skyCol, alleyCol * mix(1.08, 0.54, uLookUp), alleyMask);
+
+  // Volumetric storm cloud sheet lit by lightning & fireworks
+  if (uCloudReady > 0.5) {
+    vec2 cloudUv = coverUv(vUv, 1.6, uAspect);
+    cloudUv.x += uTime * 0.0045;
+    cloudUv.y = clamp(cloudUv.y - uLookUp * 0.14 + 0.08, 0.0, 1.0);
+    vec3 cloudTex = texture2D(uCloud, cloudUv).rgb;
+    float cloudMask = smoothstep(0.18, 0.88, vUv.y);
+    base += cloudTex * vec3(0.45, 0.62, 0.88) * (0.08 + uLightning * 0.78) * cloudMask;
+    // Warm cloud illumination from bursting fireworks
+    float distFw = length((vUv - uFwCenter) * vec2(uAspect, 1.0));
+    float fwCloud = exp(-distFw * 2.1) * uFwGlow;
+    base += cloudTex * uFwColor * fwCloud * 0.85 * cloudMask;
+  }
+
+  // Soft atmospheric radial glow behind active firework burst
+  float dFw = length((vUv - uFwCenter) * vec2(uAspect, 1.0));
+  base += uFwColor * exp(-dFw * 2.8) * uFwGlow * 0.22;
+
+  // Lightning ambient flash
+  base *= 1.0 + uLightning * 0.42;
+
+  // Filmic tone curve
+  base = base / (1.0 + base * 0.25);
+  gl_FragColor = vec4(base, 1.0);
 }
+`;
+
+const RAIN_VERT = `
+attribute float aSpeed;
+attribute float aLen;
+attribute float aEnd;
+attribute float aAlpha;
+uniform float uTime;
+uniform float uLookUp;
+uniform float uOpacity;
+varying float vAlpha;
+varying float vEnd;
+
+void main() {
+  vec3 p = position;
+  float span = 26.0;
+  float y = mod(p.y - uTime * aSpeed, span) - 2.0;
+  // Wind slant & head-up perspective drift
+  float windX = -0.14 * aLen;
+  float windZ = 0.08 * aLen;
+  vec3 pos = vec3(p.x + windX * aEnd, y - aLen * aEnd, p.z + windZ * aEnd);
+  // Gently shift rain curtain as camera looks up
+  pos.y += uLookUp * 2.2;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+  vAlpha = aAlpha * uOpacity;
+  vEnd = aEnd;
+}
+`;
+
+const RAIN_FRAG = `
+uniform float uFlash;
+varying float vAlpha;
+varying float vEnd;
+void main() {
+  // Soft tapered raindrop streak (brighter near lower head, soft tail)
+  float taper = sin(vEnd * 3.14159265) * 0.7 + 0.3 * vEnd;
+  vec3 col = mix(vec3(0.56, 0.68, 0.78), vec3(0.86, 0.92, 1.0), uFlash);
+  gl_FragColor = vec4(col, vAlpha * taper);
+}
+`;
+
+/* GPU Soft-Glow Firework Particles (zero CPU per-frame loop) */
+const FW_POINT_VERT = `
+attribute vec3 aOrigin;
+attribute vec3 aVel;
+attribute vec3 aColor;
+attribute float aStart;
+attribute float aDur;
+attribute float aDrag;
+attribute float aGravity;
+attribute float aSize;
+attribute float aSeed;
+attribute float aLoop;
+
+uniform float uTime;
+uniform float uPixelRatio;
+
+varying vec3 vColor;
+varying float vAlpha;
+varying float vTwinkle;
+
+void main() {
+  float age = uTime - aStart;
+  if (aLoop > 0.5 && age >= 0.0) {
+    age = mod(age, aLoop);
+  }
+
+  if (age < 0.0 || age > aDur) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    gl_PointSize = 0.0;
+    vAlpha = 0.0;
+    return;
+  }
+
+  float p = age / aDur;
+  float dragFactor = (1.0 - exp(-aDrag * age)) / aDrag;
+  vec3 pos = aOrigin + aVel * dragFactor;
+  pos.y -= 0.5 * aGravity * age * age;
+  // Gentle breeze drift on late embers
+  pos.x += sin(aSeed * 19.0 + age * 1.4) * 0.22 * p * p;
+
+  vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+  gl_Position = projectionMatrix * mv;
+
+  float fade = pow(max(0.0, 1.0 - p), 1.35);
+  float ignite = smoothstep(0.0, 0.06, p);
+  float twinkle = 0.72 + 0.28 * sin(uTime * (16.0 + aSeed * 18.0) + aSeed * 62.0);
+  // Extra sparkle on late fading embers
+  float spark = p > 0.55 ? (0.55 + 0.45 * sin(uTime * 30.0 + aSeed * 130.0)) : 1.0;
+
+  gl_PointSize = aSize * uPixelRatio * (0.55 + 0.88 * fade) * (31.0 / max(4.0, -mv.z));
+  vColor = mix(vec3(1.0, 0.98, 0.92), aColor, smoothstep(0.0, 0.22, p));
+  vAlpha = fade * ignite * twinkle * spark;
+  vTwinkle = 1.0 - p;
+}
+`;
+
+const FW_POINT_FRAG = `
+varying vec3 vColor;
+varying float vAlpha;
+varying float vTwinkle;
+void main() {
+  if (vAlpha <= 0.004) discard;
+  vec2 uv = gl_PointCoord - 0.5;
+  float d = length(uv) * 2.0;
+  if (d > 1.0) discard;
+  // Hot white core + rich filmic bloom halo
+  float core = exp(-d * d * 9.5);
+  float halo = exp(-d * 2.7) * 0.82;
+  float intensity = core + halo;
+  vec3 col = mix(vColor, vec3(1.0, 0.99, 0.95), core * 0.78 * vTwinkle);
+  gl_FragColor = vec4(col * intensity * 1.15, intensity * vAlpha);
+}
+`;
+
+/* GPU Curved Willow Firework Trails (zero CPU per-frame loop) */
+const FW_TRAIL_VERT = `
+attribute vec3 aOrigin;
+attribute vec3 aVel;
+attribute vec3 aColor;
+attribute float aStart;
+attribute float aDur;
+attribute float aDrag;
+attribute float aGravity;
+attribute float aEnd;
+attribute float aLoop;
+
+uniform float uTime;
+varying vec3 vColor;
+varying float vAlpha;
+
+vec3 evalPos(float t) {
+  float dragFactor = (1.0 - exp(-aDrag * t)) / aDrag;
+  vec3 pos = aOrigin + aVel * dragFactor;
+  pos.y -= 0.5 * aGravity * t * t;
+  return pos;
+}
+
+void main() {
+  float age = uTime - aStart;
+  if (aLoop > 0.5 && age >= 0.0) {
+    age = mod(age, aLoop);
+  }
+  if (age < 0.0 || age > aDur) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vAlpha = 0.0;
+    return;
+  }
+
+  float p = age / aDur;
+  float trailLag = mix(0.18, 0.42, p);
+  float sampleAge = max(0.0, age - trailLag * (1.0 - aEnd));
+  vec3 pos = evalPos(sampleAge);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+
+  float fade = pow(max(0.0, 1.0 - p), 1.65);
+  vColor = aColor;
+  vAlpha = fade * (0.12 + 0.88 * aEnd) * 0.58;
+}
+`;
+
+const FW_TRAIL_FRAG = `
+varying vec3 vColor;
+varying float vAlpha;
+void main() {
+  if (vAlpha <= 0.004) discard;
+  gl_FragColor = vec4(vColor, vAlpha);
+}
+`;
+
+/* GPU Ascending Launch Rocket Shader */
+const ROCKET_VERT = `
+attribute float aTail;
+uniform float uProgress;
+uniform vec3 uFrom;
+uniform vec3 uTo;
+uniform float uPixelRatio;
+varying float vTail;
+
+void main() {
+  float p = clamp(uProgress - aTail * 0.14, 0.0, 1.0);
+  float ease = 1.0 - pow(1.0 - p, 2.2);
+  vec3 pos = mix(uFrom, uTo, ease);
+  pos.x += sin(p * 3.14159) * 0.55;
+  vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+  gl_Position = projectionMatrix * mv;
+  gl_PointSize = mix(10.0, 3.0, aTail) * uPixelRatio * (24.0 / max(4.0, -mv.z));
+  vTail = aTail;
+}
+`;
+
+const ROCKET_FRAG = `
+uniform float uOpacity;
+varying float vTail;
+void main() {
+  if (uOpacity <= 0.01) discard;
+  float d = length(gl_PointCoord - 0.5) * 2.0;
+  if (d > 1.0) discard;
+  float glow = exp(-d * d * 6.5);
+  vec3 col = mix(vec3(1.0, 0.94, 0.78), vec3(0.95, 0.64, 0.34), vTail);
+  gl_FragColor = vec4(col, glow * (1.0 - vTail * 0.75) * uOpacity);
+}
+`;
 
 class StormFinale {
   constructor(canvas, { reducedMotion = false } = {}) {
@@ -574,20 +839,12 @@ class StormFinale {
     this.muted = false;
     this.frame = 0;
     this.lastTime = 0;
-    this.lastRenderAt = 0;
     this.messageVisible = false;
-    this.messageSettled = false;
     this.sceneBuilt = false;
     this.publicAsset = (p) => "./" + p;
     this.audio = this.createAudioAssets();
     this.audioTimers = [];
     this.random = createRng(7292005);
-
-    // Pre-allocated math objects to avoid per-frame GC spikes
-    this._dripMatrix = new Matrix4();
-    this._dripQuat = new Quaternion();
-    this._dripPos = new Vector3();
-    this._dripScale = new Vector3();
     this._lastDatasetSync = 0;
 
     this.boundResize = () => this.resize();
@@ -599,30 +856,29 @@ class StormFinale {
   ensureScene() {
     if (this.sceneBuilt) return;
     this.sceneBuilt = true;
+
+    const isMobile = innerWidth <= 760;
+    const dpr = Math.min(devicePixelRatio || 1, isMobile ? 1.25 : 2);
+
     this.renderer = new WebGLRenderer({
       canvas: this.canvas,
-      antialias: true,
+      antialias: !isMobile,
       alpha: false,
       powerPreference: "high-performance",
     });
+    this.renderer.setPixelRatio(dpr);
     this.renderer.outputColorSpace = SRGBColorSpace;
-    this.renderer.toneMapping = 4;
-    this.renderer.toneMappingExposure = 0.74;
-    this.renderer.setClearColor(0x020507, 1);
+    this.renderer.setClearColor(0x04070b, 1);
 
     this.scene = new Scene();
-    this.scene.background = new Color(0x020507);
-    this.scene.fog = new FogExp2(0x03070a, 0.014);
-    this.camera = new PerspectiveCamera(52, 1, 0.1, 170);
-    this.cameraTarget = new Vector3();
+    this.camera = new PerspectiveCamera(52, 1, 0.1, 180);
+    this.camera.position.set(0, 2.2, 12);
+    this.cameraTarget = new Vector3(0, 4.5, -24);
 
-    this.buildAlley();
-    this.buildEaves();
-    this.buildUtilities();
-    this.buildRain();
+    this.buildBackdrop();
+    this.buildGpuRain(isMobile);
     this.buildLightning();
-    this.buildFirework();
-    this.buildMessage();
+    this.buildGpuFireworks(isMobile, dpr);
     this.resize();
     addEventListener("resize", this.boundResize);
     this.renderState(0);
@@ -642,9 +898,9 @@ class StormFinale {
       musicBox: make(this.publicAsset("assets/audio/music-box.mp3"), { loop: true, volume: 0.2 }),
       rain: make(this.publicAsset("assets/audio/rain-real-loop-v1.mp3"), { loop: true, volume: 0 }),
       thunder: make(this.publicAsset("assets/audio/thunder-real-v1.mp3"), { volume: 0.68 }),
-      firework: make(this.publicAsset("assets/audio/firework-distance-main-v2.mp3"), { volume: 0.98 }),
+      firework: make(this.publicAsset("assets/audio/firework-distance-main-v2.mp3"), { volume: 0.96 }),
       fireworkLeft: make(this.publicAsset("assets/audio/firework-distance-left-v2.mp3"), { volume: 0.56 }),
-      fireworkRight: make(this.publicAsset("assets/audio/firework-distance-right-v2.mp3"), { volume: 0.48 }),
+      fireworkRight: make(this.publicAsset("assets/audio/firework-distance-right-v2.mp3"), { volume: 0.5 }),
     };
   }
 
@@ -677,7 +933,7 @@ class StormFinale {
     this.audio.rain.volume = 0;
     this.fadeAudio(this.audio.musicBox, 0, 720, { pauseAtEnd: true, datasetKey: "musicBox" });
     this.playAudio("rain", { restart: true });
-    this.fadeAudio(this.audio.rain, 0.74, 1200);
+    this.fadeAudio(this.audio.rain, 0.72, 1200);
 
     const schedule = (key, delay) => {
       const id = setTimeout(() => {
@@ -685,10 +941,10 @@ class StormFinale {
       }, delay);
       this.audioTimers.push(id);
     };
-    schedule("thunder", 4950);
-    schedule("firework", 6300);
-    schedule("fireworkLeft", 6860);
-    schedule("fireworkRight", 7320);
+    schedule("thunder", 4900);
+    schedule("firework", 6350);
+    schedule("fireworkLeft", 6900);
+    schedule("fireworkRight", 7400);
   }
 
   fadeAudio(audio, targetVol, duration, { pauseAtEnd = false, datasetKey = "" } = {}) {
@@ -725,696 +981,489 @@ class StormFinale {
     this.audio.musicBox.volume = 0.2;
   }
 
-  buildAlley() {
-    this.skyMaterial = new MeshBasicMaterial({ color: 0x35414b, fog: false, toneMapped: false });
-    this.skyGlowMaterial = new MeshBasicMaterial({
-      color: 0xaec8db,
-      transparent: true,
-      opacity: 0,
-      blending: 1,
+  buildBackdrop() {
+    this.backdropUniforms = {
+      uAlley: { value: null },
+      uCloud: { value: null },
+      uAlleyReady: { value: 0 },
+      uCloudReady: { value: 0 },
+      uAspect: { value: innerWidth / Math.max(1, innerHeight) },
+      uTime: { value: 0 },
+      uLookUp: { value: 0 },
+      uLightning: { value: 0 },
+      uFwGlow: { value: 0 },
+      uFwCenter: { value: new Vector2(0.5, 0.65) },
+      uFwColor: { value: new Color(0xffc980) },
+    };
+    const mat = new ShaderMaterial({
+      uniforms: this.backdropUniforms,
+      vertexShader: BACKDROP_VERT,
+      fragmentShader: BACKDROP_FRAG,
       depthWrite: false,
-      fog: false,
-      toneMapped: false,
+      depthTest: false,
     });
-    const skyGeo = new PlaneGeometry(170, 113.3);
-    const sky = new Mesh(skyGeo, this.skyMaterial);
-    sky.position.set(0, 20, -93);
-    const glow = new Mesh(skyGeo, this.skyGlowMaterial);
-    glow.position.set(0, 20, -92.8);
-    this.scene.add(sky, glow);
+    const quad = new Mesh(new PlaneGeometry(2, 2), mat);
+    quad.frustumCulled = false;
+    quad.renderOrder = -10;
+    this.scene.add(quad);
 
     const loader = new TextureLoader();
     loader.load(this.publicAsset("assets/storm-alley-backplate-v1.webp"), (tex) => {
       tex.colorSpace = SRGBColorSpace;
-      tex.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
-      this.skyMaterial.map = tex;
-      this.skyMaterial.needsUpdate = true;
+      tex.minFilter = LinearFilter;
+      tex.magFilter = LinearFilter;
+      this.backdropUniforms.uAlley.value = tex;
+      this.backdropUniforms.uAlleyReady.value = 1;
       if (!this.active) this.renderState(0);
     });
     loader.load(this.publicAsset("assets/storm-cloud-bank-v1.webp"), (tex) => {
       tex.colorSpace = SRGBColorSpace;
-      tex.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
-      this.skyGlowMaterial.map = tex;
-      this.skyGlowMaterial.alphaMap = tex;
-      this.skyGlowMaterial.needsUpdate = true;
+      tex.minFilter = LinearFilter;
+      tex.magFilter = LinearFilter;
+      this.backdropUniforms.uCloud.value = tex;
+      this.backdropUniforms.uCloudReady.value = 1;
     });
-
-    this.hemi = new HemisphereLight(0x62788b, 0x070404, 0.44);
-    this.scene.add(this.hemi);
-    const dir = new DirectionalLight(0x70889a, 0.42);
-    dir.position.set(-8, 14, 6);
-    this.scene.add(dir);
-
-    this.roadMaterial = new MeshPhysicalMaterial({
-      color: 0x151c2f,
-      roughness: 0.2,
-      metalness: 0.55,
-      clearcoat: 1,
-      clearcoatRoughness: 0.18,
-      emissive: 0x101820,
-      emissiveIntensity: 0.018,
-      transparent: true,
-      opacity: 0.34,
-      depthWrite: false,
-    });
-    const road = new Mesh(new PlaneGeometry(9.8, 132), this.roadMaterial);
-    road.rotation.x = -Math.PI / 2;
-    road.position.set(0, 0, -55);
-    this.scene.add(road);
-
-    const walkMat = new MeshStandardMaterial({ color: 0x303536, roughness: 0.74, metalness: 0.18, transparent: true, opacity: 0.28, depthWrite: false });
-    const curbMat = new MeshStandardMaterial({ color: 0x666866, roughness: 0.68, metalness: 0.12, transparent: true, opacity: 0.32, depthWrite: false });
-    for (const side of [-1, 1]) {
-      const walk = new Mesh(new BoxGeometry(2.2, 0.18, 72), walkMat);
-      walk.position.set(side * 6, 0.06, -27);
-      const curb = new Mesh(new BoxGeometry(0.16, 0.28, 72), curbMat);
-      curb.position.set(side * 4.98, 0.12, -27);
-      this.scene.add(walk, curb);
-    }
-
-    const blocks = [];
-    const warmWin = [];
-    const coolWin = [];
-    for (let i = 0; i < 3; i++) {
-      const z = -4.5 - i * 7.15;
-      for (const side of [-1, 1]) {
-        const w = 4.1 + this.random() * 2.5;
-        const d = 5.4 + this.random() * 2.8;
-        const h = 5.2 + this.random() * 4.8;
-        const offset = 5.18 + this.random() * 0.28;
-        const x = side * (offset + w / 2);
-        const color = new Color().setHSL(0.54 + this.random() * 0.035, 0.1, 0.12 + this.random() * 0.08);
-        blocks.push({ x, z, width: w, height: h, depth: d, color });
-
-        const cols = Math.max(2, Math.floor(d / 1.45));
-        const rows = Math.max(2, Math.floor(h / 1.35));
-        for (let c = 0; c < cols; c++) {
-          for (let r = 0; r < rows; r++) {
-            if (this.random() < 0.62) continue;
-            const win = {
-              x: side * (offset - 0.012),
-              y: 0.82 + r * 1.18,
-              z: z - d * 0.35 + c * ((d * 0.7) / Math.max(1, cols - 1)),
-              side,
-              scale: 0.72 + this.random() * 0.32,
-            };
-            (this.random() > 0.25 ? warmWin : coolWin).push(win);
-          }
-        }
-      }
-    }
-
-    this.city = createCityMesh(blocks);
-    this.city.material.transparent = true;
-    this.city.material.opacity = 0.22;
-    this.city.material.depthWrite = false;
-    this.scene.add(this.city);
-
-    this.windowWarm = this.createWindows(warmWin, 0xd0a46c, 0.1);
-    this.windowCool = this.createWindows(coolWin, 0x94b2d1, 0.07);
-    this.scene.add(this.windowWarm, this.windowCool);
-
-    const roofMat = new MeshStandardMaterial({ color: 0x111517, roughness: 0.58, metalness: 0.34 });
-    blocks.forEach((b) => {
-      const roof = new Mesh(new BoxGeometry(b.width + 0.5, 0.32, b.depth + 0.55), roofMat);
-      roof.position.set(b.x, b.height + 0.11, b.z);
-      roof.rotation.z = (b.x < 0 ? -1 : 1) * 0.035;
-      this.scene.add(roof);
-    });
-
-    const puddles = new InstancedMesh(
-      new PlaneGeometry(1, 1),
-      new MeshBasicMaterial({ color: 0x8fa7be, transparent: true, opacity: 0.03, depthWrite: false, blending: 2 }),
-      60
-    );
-    const m = new Matrix4();
-    const q = new Quaternion().setFromEuler(new Euler(-Math.PI / 2, 0, 0));
-    for (let i = 0; i < 60; i++) {
-      m.compose(
-        new Vector3((this.random() - 0.5) * 8.4, 0.012, 5 - this.random() * 116),
-        q,
-        new Vector3(0.2 + this.random() * 1.25, 0.6 + this.random() * 3.5, 1)
-      );
-      puddles.setMatrixAt(i, m);
-    }
-    puddles.instanceMatrix.needsUpdate = true;
-    this.scene.add(puddles);
-    this.buildStreetLights();
   }
 
-  createWindows(list, color, opacity) {
-    const mesh = new InstancedMesh(
-      new PlaneGeometry(0.5, 0.67),
-      new MeshBasicMaterial({ color, transparent: true, opacity, toneMapped: false, depthWrite: false }),
-      list.length
-    );
-    const dummy = new Object3D();
-    list.forEach((w, i) => {
-      dummy.position.set(w.x, w.y, w.z);
-      dummy.rotation.set(0, w.side < 0 ? Math.PI / 2 : -Math.PI / 2, 0);
-      dummy.scale.setScalar(w.scale);
-      dummy.updateMatrix();
-      mesh.setMatrixAt(i, dummy.matrix);
-    });
-    mesh.instanceMatrix.needsUpdate = true;
-    return mesh;
-  }
+  buildGpuRain(isMobile) {
+    const count = isMobile ? 1050 : 2200;
+    const pos = new Float32Array(count * 6);
+    const speed = new Float32Array(count * 2);
+    const len = new Float32Array(count * 2);
+    const end = new Float32Array(count * 2);
+    const alpha = new Float32Array(count * 2);
 
-  buildStreetLights() {
-    const poleMat = new MeshStandardMaterial({ color: 0x202426, roughness: 0.55, metalness: 0.72 });
-    const bulbMat = new MeshBasicMaterial({ color: 0xe6b96f, toneMapped: false });
-    const glowMat = new MeshBasicMaterial({ color: 0xd39952, transparent: true, opacity: 0.24, blending: 2, depthWrite: false });
-    for (let i = 0; i < 4; i++) {
-      const side = i % 2 ? -1 : 1;
-      const z = -5.5 - i * 9.1;
-      const pole = new Mesh(new CylinderGeometry(0.045, 0.075, 5.6, 8), poleMat);
-      pole.position.set(side * 4.72, 2.8, z);
-      const arm = new Mesh(new BoxGeometry(0.92, 0.055, 0.055), poleMat);
-      arm.position.set(side * 4.3, 5.36, z);
-      const lamp = new Mesh(new BoxGeometry(0.26, 0.24, 0.28), bulbMat);
-      lamp.position.set(side * 3.88, 5.19, z);
-      this.scene.add(pole, arm, lamp);
-
-      if (i < 2) {
-        const light = new PointLight(0xe2a85d, 13, 14, 2);
-        light.position.copy(lamp.position);
-        this.scene.add(light);
-      }
-
-      const pool = new Mesh(new PlaneGeometry(0.52, 5.8), glowMat);
-      pool.rotation.x = -Math.PI / 2;
-      pool.position.set(side * 3.55, 0.02, z + 1.3);
-      this.scene.add(pool);
-    }
-
-    const vend = new Group();
-    const body = new Mesh(
-      new BoxGeometry(1.15, 2.25, 0.7),
-      new MeshStandardMaterial({ color: 0x9ba6a2, roughness: 0.32, metalness: 0.42, emissive: 0x26373a, emissiveIntensity: 0.35 })
-    );
-    body.position.set(5.22, 1.22, -14.4);
-    const front = new Mesh(
-      new PlaneGeometry(0.88, 1.55),
-      new MeshBasicMaterial({ color: 0xbad3cf, transparent: true, opacity: 0.52, toneMapped: false })
-    );
-    front.position.set(4.855, 1.3, -14.4);
-    front.rotation.y = -Math.PI / 2;
-    vend.add(body, front);
-    this.scene.add(vend);
-  }
-
-  buildEaves() {
-    const darkMat = new MeshStandardMaterial({ color: 0x0e1112, roughness: 0.72, metalness: 0.28 });
-    const trimMat = new MeshStandardMaterial({ color: 0x181b1c, roughness: 0.52, metalness: 0.52 });
-    const roof = new Mesh(new BoxGeometry(17.5, 0.5, 3.8), darkMat);
-    roof.position.set(0, 8.75, -7.5);
-    const gutter = new Mesh(new BoxGeometry(17.8, 0.3, 0.34), trimMat);
-    gutter.position.set(0, 8.32, -5.72);
-    this.scene.add(roof, gutter);
-
-    for (let i = 0; i < 13; i++) {
-      const beam = new Mesh(new BoxGeometry(0.12, 0.12, 3.65), trimMat);
-      beam.position.set(-7.8 + i * 1.3, 8.42, -7.55);
-      this.scene.add(beam);
-    }
-    for (const side of [-1, 1]) {
-      const overhang = new Mesh(new BoxGeometry(3.5, 0.32, 7.2), darkMat);
-      overhang.position.set(side * 6.2, 5.05, -1.5);
-      overhang.rotation.z = side * 0.045;
-      const wall = new Mesh(new BoxGeometry(2.7, 8.2, 11), new MeshStandardMaterial({ color: 0x111619, roughness: 0.84 }));
-      wall.position.set(side * 7.15, 4.1, 2.2);
-      this.scene.add(overhang, wall);
-    }
-
-    const dripMat = new MeshBasicMaterial({ color: 0xc7d6dd, transparent: true, opacity: 0.32, toneMapped: false });
-    this.eaveDrips = new InstancedMesh(new SphereGeometry(0.026, 6, 4), dripMat, 30);
-    this.eaveDropData = [];
-    for (let i = 0; i < 30; i++) {
-      this.eaveDropData.push({
-        x: -8.2 + i * 0.56 + (this.random() - 0.5) * 0.18,
-        z: -5.48 + (this.random() - 0.5) * 0.22,
-        phase: this.random(),
-        speed: 0.72 + this.random() * 0.75,
-      });
-    }
-    this.scene.add(this.eaveDrips);
-  }
-
-  buildUtilities() {
-    const poleMat = new MeshStandardMaterial({ color: 0x171a1b, roughness: 0.72, metalness: 0.42 });
-    const poles = [
-      { side: 1, z: -8 },
-      { side: 1, z: -27 },
-      { side: 1, z: -48 },
-      { side: -1, z: -18 },
-      { side: -1, z: -39 },
-      { side: -1, z: -61 },
-    ];
-    for (const p of poles) {
-      const x = p.side * 5.05;
-      const post = new Mesh(new CylinderGeometry(0.075, 0.12, 9.2, 8), poleMat);
-      post.position.set(x, 4.6, p.z);
-      const bar = new Mesh(new BoxGeometry(2.3, 0.11, 0.12), poleMat);
-      bar.position.set(x, 8.05, p.z);
-      this.scene.add(post, bar);
-      if (p.z === -8) {
-        const trans = new Mesh(new CylinderGeometry(0.42, 0.42, 1.12, 12), poleMat);
-        trans.rotation.z = Math.PI / 2;
-        trans.position.set(x - p.side * 0.48, 6.65, p.z);
-        this.scene.add(trans);
-      }
-    }
-
-    const wireMat = new MeshStandardMaterial({ color: 0x080a0a, roughness: 0.6, metalness: 0.5 });
-    const addWire = (pts) => {
-      this.scene.add(new Mesh(new TubeGeometry(new CatmullRomCurve3(pts), 32, 0.018, 4, false), wireMat));
-    };
-    for (const side of [-1, 1]) {
-      const x = side * 5.05;
-      for (const offset of [-0.72, 0, 0.72]) {
-        addWire([
-          new Vector3(x + offset, 8.05, side > 0 ? -8 : -18),
-          new Vector3(x + offset, 6.9, -32),
-          new Vector3(x + offset, 7.45, side > 0 ? -48 : -61),
-        ]);
-      }
-    }
-    addWire([new Vector3(-5.05, 8.05, -18), new Vector3(-1.5, 6.45, -29), new Vector3(5.05, 8.05, -48)]);
-    addWire([new Vector3(5.05, 7.8, -8), new Vector3(1.7, 6.1, -22), new Vector3(-5.05, 7.8, -39)]);
-  }
-
-  buildRain() {
-    const count = innerWidth < 720 ? 950 : 1400;
-    this.rainDrops = [];
-    const arr = new Float32Array(count * 6);
     for (let i = 0; i < count; i++) {
-      this.rainDrops.push({
-        x: (this.random() - 0.5) * 27,
-        y: this.random() * 25,
-        z: 8 - this.random() * 112,
-        speed: 14 + this.random() * 23,
-        length: 0.25 + this.random() * 0.86,
-      });
+      const layer = this.random();
+      const x = (this.random() - 0.5) * 32;
+      const y = this.random() * 26;
+      const z = 4 - layer * 28;
+      const spd = 13 + (1 - layer) * 18 + this.random() * 6;
+      const l = 0.35 + (1 - layer) * 0.72 + this.random() * 0.25;
+      const a = 0.14 + (1 - layer) * 0.34;
+
+      const pIdx = i * 6;
+      pos[pIdx] = x;
+      pos[pIdx + 1] = y;
+      pos[pIdx + 2] = z;
+      pos[pIdx + 3] = x;
+      pos[pIdx + 4] = y;
+      pos[pIdx + 5] = z;
+
+      const vIdx = i * 2;
+      speed[vIdx] = speed[vIdx + 1] = spd;
+      len[vIdx] = len[vIdx + 1] = l;
+      end[vIdx] = 0;
+      end[vIdx + 1] = 1;
+      alpha[vIdx] = alpha[vIdx + 1] = a;
     }
-    this.rainGeometry = new BufferGeometry();
-    this.rainGeometry.setAttribute("position", new BufferAttribute(arr, 3));
-    this.rainMaterial = new LineBasicMaterial({ color: 0x91a7b4, transparent: true, opacity: 0, depthWrite: false });
-    this.rainLines = new LineSegments(this.rainGeometry, this.rainMaterial);
-    this.scene.add(this.rainLines);
+
+    const geo = new BufferGeometry();
+    geo.setAttribute("position", new BufferAttribute(pos, 3));
+    geo.setAttribute("aSpeed", new BufferAttribute(speed, 1));
+    geo.setAttribute("aLen", new BufferAttribute(len, 1));
+    geo.setAttribute("aEnd", new BufferAttribute(end, 1));
+    geo.setAttribute("aAlpha", new BufferAttribute(alpha, 1));
+
+    this.rainUniforms = {
+      uTime: { value: 0 },
+      uLookUp: { value: 0 },
+      uOpacity: { value: 0 },
+      uFlash: { value: 0 },
+    };
+    const mat = new ShaderMaterial({
+      uniforms: this.rainUniforms,
+      vertexShader: RAIN_VERT,
+      fragmentShader: RAIN_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: 1,
+    });
+    const lines = new LineSegments(geo, mat);
+    lines.frustumCulled = false;
+    this.scene.add(lines);
   }
 
   buildLightning() {
     const segs = [];
     const pushSeg = (a, b) => segs.push(a.x, a.y, a.z, b.x, b.y, b.z);
-    let cur = new Vector3(-10.4, 25.8, -76);
+    let cur = new Vector3(-6.2, 16.5, -26);
     const trunk = [cur.clone()];
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < 12; i++) {
       const next = new Vector3(
-        cur.x + (this.random() - 0.43) * 2.1,
-        cur.y - (0.86 + this.random() * 0.72),
-        cur.z + (this.random() - 0.5) * 0.45
+        cur.x + (this.random() - 0.44) * 1.4,
+        cur.y - (0.65 + this.random() * 0.55),
+        cur.z + (this.random() - 0.5) * 0.3
       );
       pushSeg(cur, next);
       trunk.push(next.clone());
       cur = next;
     }
-    for (const idx of [3, 5, 8, 10]) {
+    for (const idx of [3, 6, 8]) {
       const dir = idx % 2 ? 1 : -1;
       let b = trunk[idx].clone();
-      const steps = idx < 7 ? 5 : 3;
-      for (let i = 0; i < steps; i++) {
-        const next = b
-          .clone()
-          .add(new Vector3(dir * (0.7 + this.random() * 1.05) + (this.random() - 0.5) * 0.45, -(0.55 + this.random() * 0.78), (this.random() - 0.5) * 0.55));
+      for (let i = 0; i < 4; i++) {
+        const next = b.clone().add(new Vector3(dir * (0.45 + this.random() * 0.7), -(0.4 + this.random() * 0.55), 0));
         pushSeg(b, next);
         b = next;
       }
     }
     const geo = new BufferGeometry();
     geo.setAttribute("position", new Float32BufferAttribute(segs, 3));
-    this.lightningGlowMaterial = new LineBasicMaterial({ color: 0xa8d3ef, transparent: true, opacity: 0, blending: 2, depthWrite: false, toneMapped: false });
-    this.lightningCoreMaterial = new LineBasicMaterial({ color: 0xf4f9ff, transparent: true, opacity: 0, blending: 2, depthWrite: false, toneMapped: false });
-    this.scene.add(new LineSegments(geo, this.lightningGlowMaterial), new LineSegments(geo, this.lightningCoreMaterial));
-
-    this.lightningLight = new PointLight(0xb7d8ef, 0, 105, 1.45);
-    this.lightningLight.position.set(-7, 17, -42);
-    this.scene.add(this.lightningLight);
+    this.lightningGlowMat = new LineBasicMaterial({ color: 0x9ec8f2, transparent: true, opacity: 0, blending: 2, depthWrite: false });
+    this.lightningCoreMat = new LineBasicMaterial({ color: 0xf4f9ff, transparent: true, opacity: 0, blending: 2, depthWrite: false });
+    this.scene.add(new LineSegments(geo, this.lightningGlowMat), new LineSegments(geo, this.lightningCoreMat));
   }
 
-  buildFirework() {
-    this.fireworkOrigin = new Vector3(0.8, 20.4, -43);
-    this.launchGeometry = new BufferGeometry();
-    this.launchGeometry.setAttribute("position", new Float32BufferAttribute([this.fireworkOrigin.x, 0.2, this.fireworkOrigin.z], 3));
-    this.launchMaterial = new PointsMaterial({ color: 0xffe4a6, size: 0.34, transparent: true, opacity: 0, blending: 2, depthWrite: false });
-    this.scene.add(new Points(this.launchGeometry, this.launchMaterial));
-
-    this.trailGeometry = new BufferGeometry();
-    this.trailGeometry.setAttribute(
-      "position",
-      new Float32BufferAttribute([this.fireworkOrigin.x, 0, this.fireworkOrigin.z, this.fireworkOrigin.x, 0, this.fireworkOrigin.z], 3)
-    );
-    this.trailMaterial = new LineBasicMaterial({ color: 0xe2af61, transparent: true, opacity: 0, blending: 2, depthWrite: false });
-    this.scene.add(new Line(this.trailGeometry, this.trailMaterial));
-
-    this.fireworkShells = [
-      this.createFireworkShell({
-        origin: this.fireworkOrigin,
-        start: 8.2,
-        duration: 4.8,
-        count: 900,
-        speed: [7.8, 16.8],
-        gravity: 3.8,
-        pointSize: 0.23,
-        coreSize: 1.25,
-        flashStrength: 108,
-        flashDistance: 105,
-        palette: [0xffd47a, 0xfff4c4, 0xe8f4f8, 0xf3a47d],
-      }),
-      this.createFireworkShell({
-        origin: new Vector3(-11.8, 20.8, -51),
-        start: 8.76,
-        duration: 4.05,
-        count: 480,
-        speed: [5.2, 11.4],
-        gravity: 3.25,
-        pointSize: 0.17,
-        coreSize: 0.82,
-        flashStrength: 74,
-        flashDistance: 82,
-        palette: [0xffbe68, 0xffeab5, 0xf4c898],
-      }),
-      this.createFireworkShell({
-        origin: new Vector3(12.2, 18.4, -55),
-        start: 9.22,
-        duration: 3.9,
-        count: 520,
-        speed: [5.5, 12.1],
-        gravity: 3.45,
-        pointSize: 0.18,
-        coreSize: 0.86,
-        flashStrength: 82,
-        flashDistance: 88,
-        palette: [0xe9f7fb, 0xffe190, 0xf0a860],
-      }),
-    ];
-    this.fireworkIllumination = 0;
-  }
-
-  createFireworkShell({ origin, start, duration, count, speed, gravity, pointSize, coreSize, flashStrength, flashDistance, palette }) {
-    const vel = new Float32Array(count * 3);
-    const pos = new Float32Array(count * 3);
-    const col = new Float32Array(count * 3);
-    const colors = palette.map((hex) => new Color(hex));
-    for (let i = 0; i < count; i++) {
-      const a = this.random() * Math.PI * 2;
-      const ring = i < count * 0.72 ? 0.78 + this.random() * 0.22 : 0.38 + this.random() * 0.38;
-      const spd = (speed[0] + this.random() * (speed[1] - speed[0])) * ring;
-      const zBias = (this.random() - 0.5) * 0.52;
-      vel[i * 3] = Math.cos(a) * spd;
-      vel[i * 3 + 1] = Math.sin(a) * spd;
-      vel[i * 3 + 2] = zBias * spd;
-      const c = colors[i % colors.length];
-      col[i * 3] = c.r;
-      col[i * 3 + 1] = c.g;
-      col[i * 3 + 2] = c.b;
-    }
-
-    const geometry = new BufferGeometry();
-    geometry.setAttribute("position", new BufferAttribute(pos, 3));
-    geometry.setAttribute("color", new BufferAttribute(col, 3));
-    const material = new PointsMaterial({ size: pointSize, vertexColors: true, transparent: true, opacity: 0, blending: 2, depthWrite: false });
-    const points = new Points(geometry, material);
-
-    const trailGeometry = new BufferGeometry();
-    trailGeometry.setAttribute("position", new BufferAttribute(new Float32Array(count * 6), 3));
-    const trailMaterial = new LineBasicMaterial({ color: palette[0], transparent: true, opacity: 0, blending: 2, depthWrite: false });
-    const trails = new LineSegments(trailGeometry, trailMaterial);
-
-    const coreGeo = new BufferGeometry();
-    coreGeo.setAttribute("position", new Float32BufferAttribute(origin.toArray(), 3));
-    const coreMaterial = new PointsMaterial({ color: 0xfff8d8, size: coreSize, transparent: true, opacity: 0, blending: 2, depthWrite: false });
-    const core = new Points(coreGeo, coreMaterial);
-
-    const flash = new PointLight(0xffc928, 0, flashDistance, 1.35);
-    flash.position.copy(origin);
-    this.scene.add(points, trails, core, flash);
-
-    return {
-      origin: origin.clone(),
-      start,
-      duration,
-      gravity,
-      flashStrength,
-      velocity: vel,
-      geometry,
-      material,
-      trailGeometry,
-      trailMaterial,
-      coreMaterial,
-      flash,
-      wasActive: false,
+  buildGpuFireworks(isMobile, dpr) {
+    // 1. Ascending golden rocket with soft comet trail (t = 6.35 .. 8.2s)
+    const rocketSteps = 22;
+    const rocketPos = new Float32Array(rocketSteps * 3);
+    const rocketTail = new Float32Array(rocketSteps);
+    for (let i = 0; i < rocketSteps; i++) rocketTail[i] = i / (rocketSteps - 1);
+    const rocketGeo = new BufferGeometry();
+    rocketGeo.setAttribute("position", new BufferAttribute(rocketPos, 3));
+    rocketGeo.setAttribute("aTail", new BufferAttribute(rocketTail, 1));
+    this.rocketUniforms = {
+      uProgress: { value: 0 },
+      uFrom: { value: new Vector3(0.4, 3.5, -24) },
+      uTo: { value: new Vector3(0.5, 16.4, -24) },
+      uOpacity: { value: 0 },
+      uPixelRatio: { value: dpr },
     };
-  }
+    const rocketPts = new Points(
+      rocketGeo,
+      new ShaderMaterial({
+        uniforms: this.rocketUniforms,
+        vertexShader: ROCKET_VERT,
+        fragmentShader: ROCKET_FRAG,
+        transparent: true,
+        depthWrite: false,
+        blending: 2,
+      })
+    );
+    rocketPts.frustumCulled = false;
+    this.scene.add(rocketPts);
 
-  buildMessage() {
-    const c = document.createElement("canvas");
-    c.width = 1200;
-    c.height = 280;
-    const ctx = c.getContext("2d");
-    ctx.clearRect(0, 0, c.width, c.height);
-    ctx.fillStyle = "#fff";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.font = '900 104px "Microsoft YaHei", sans-serif';
-    ctx.fillText("七凉，生日快乐喵", 600, 108);
-    ctx.font = "600 29px monospace";
-    ctx.fillText("咕咕嘎嘎 · 2005.07.29", 600, 216);
+    // 2. Unified GPU bursts: 3 grand hero bursts + 3 gentle looping ambient finale bursts
+    const scale = isMobile ? 0.58 : 1.0;
+    this.burstMeta = [
+      // Hero 1: Grand Champagne Gold & Ivory Chrysanthemum (center-high)
+      {
+        origin: [0.5, 16.4, -24],
+        start: 8.2,
+        dur: 5.0,
+        loop: 0,
+        count: Math.round(1600 * scale),
+        speed: [6.4, 15.6],
+        drag: 0.9,
+        gravity: 2.25,
+        size: 18.0,
+        palette: [0xffe0a3, 0xfff5dc, 0xf2b578, 0xe89970],
+        screenPos: [0.51, 0.7],
+      },
+      // Hero 2: Warm Rose Amber Peony (left-high)
+      {
+        origin: [-8.2, 15.2, -27],
+        start: 8.76,
+        dur: 4.5,
+        loop: 0,
+        count: Math.round(920 * scale),
+        speed: [5.0, 12.2],
+        drag: 0.94,
+        gravity: 2.1,
+        size: 15.0,
+        palette: [0xffc694, 0xf7a49e, 0xfff0d8, 0xe6b97a],
+        screenPos: [0.27, 0.66],
+      },
+      // Hero 3: Silver Moonlight & Gold Willow (right-high)
+      {
+        origin: [8.6, 14.8, -28],
+        start: 9.22,
+        dur: 4.6,
+        loop: 0,
+        count: Math.round(960 * scale),
+        speed: [5.2, 12.6],
+        drag: 0.92,
+        gravity: 2.15,
+        size: 15.5,
+        palette: [0xfff0c8, 0xdcebf7, 0xf0be7a, 0xffe4b8],
+        screenPos: [0.74, 0.64],
+      },
+      // Continuous post-climax ambient fireworks (keep sky alive & dreamy forever!)
+      {
+        origin: [-6.8, 16.2, -30],
+        start: 12.2,
+        dur: 4.4,
+        loop: 9.0,
+        count: Math.round(520 * scale),
+        speed: [4.5, 10.6],
+        drag: 0.96,
+        gravity: 1.95,
+        size: 13.5,
+        palette: [0xffd89c, 0xfff2d6, 0xe8a87e],
+        screenPos: [0.31, 0.68],
+      },
+      {
+        origin: [7.2, 16.8, -31],
+        start: 15.2,
+        dur: 4.4,
+        loop: 9.0,
+        count: Math.round(520 * scale),
+        speed: [4.4, 10.4],
+        drag: 0.96,
+        gravity: 1.95,
+        size: 13.5,
+        palette: [0xffe4b2, 0xd8e8f5, 0xf2ba7e],
+        screenPos: [0.7, 0.7],
+      },
+      {
+        origin: [0.2, 17.5, -32],
+        start: 18.2,
+        dur: 4.6,
+        loop: 9.0,
+        count: Math.round(600 * scale),
+        speed: [4.8, 11.4],
+        drag: 0.94,
+        gravity: 2.0,
+        size: 14.2,
+        palette: [0xffe0a8, 0xf6b2a2, 0xfff6e2],
+        screenPos: [0.5, 0.72],
+      },
+    ];
 
-    const data = ctx.getImageData(0, 0, c.width, c.height).data;
-    const pts = [];
-    for (let y = 0; y < c.height; y += 7) {
-      for (let x = 0; x < c.width; x += 7) {
-        if (data[(y * c.width + x) * 4 + 3] > 120) pts.push({ x, y });
+    const totalPts = this.burstMeta.reduce((acc, b) => acc + b.count, 0);
+    const pOrigin = new Float32Array(totalPts * 3);
+    const pVel = new Float32Array(totalPts * 3);
+    const pCol = new Float32Array(totalPts * 3);
+    const pStart = new Float32Array(totalPts);
+    const pDur = new Float32Array(totalPts);
+    const pDrag = new Float32Array(totalPts);
+    const pGrav = new Float32Array(totalPts);
+    const pSize = new Float32Array(totalPts);
+    const pSeed = new Float32Array(totalPts);
+    const pLoop = new Float32Array(totalPts);
+    const pDummy = new Float32Array(totalPts * 3);
+
+    // 45% of particles also get curved willow trails
+    const trailStride = 2;
+    const totalTrails = Math.ceil(totalPts / trailStride);
+    const tOrigin = new Float32Array(totalTrails * 6);
+    const tVel = new Float32Array(totalTrails * 6);
+    const tCol = new Float32Array(totalTrails * 6);
+    const tStart = new Float32Array(totalTrails * 2);
+    const tDur = new Float32Array(totalTrails * 2);
+    const tDrag = new Float32Array(totalTrails * 2);
+    const tGrav = new Float32Array(totalTrails * 2);
+    const tEnd = new Float32Array(totalTrails * 2);
+    const tLoop = new Float32Array(totalTrails * 2);
+    const tDummy = new Float32Array(totalTrails * 6);
+
+    let pi = 0;
+    let ti = 0;
+    for (const b of this.burstMeta) {
+      const cols = b.palette.map((hex) => new Color(hex));
+      for (let i = 0; i < b.count; i++) {
+        // Spherical Fibonacci + jitter shell distribution for realistic 3D peony volume
+        const u = this.random() * 2 - 1;
+        const theta = this.random() * Math.PI * 2;
+        const rShell = i < b.count * 0.72 ? 0.84 + this.random() * 0.18 : 0.32 + this.random() * 0.48;
+        const rad = Math.sqrt(Math.max(0, 1 - u * u));
+        const spd = (b.speed[0] + this.random() * (b.speed[1] - b.speed[0])) * rShell;
+
+        const vx = rad * Math.cos(theta) * spd;
+        const vy = u * spd * 0.92;
+        const vz = rad * Math.sin(theta) * spd * 0.45;
+        const col = cols[i % cols.length];
+        const dur = b.dur * (0.78 + this.random() * 0.28);
+
+        const k = pi * 3;
+        pOrigin[k] = b.origin[0];
+        pOrigin[k + 1] = b.origin[1];
+        pOrigin[k + 2] = b.origin[2];
+        pVel[k] = vx;
+        pVel[k + 1] = vy;
+        pVel[k + 2] = vz;
+        pCol[k] = col.r;
+        pCol[k + 1] = col.g;
+        pCol[k + 2] = col.b;
+        pStart[pi] = b.start;
+        pDur[pi] = dur;
+        pDrag[pi] = b.drag * (0.9 + this.random() * 0.22);
+        pGrav[pi] = b.gravity;
+        pSize[pi] = b.size * (0.62 + this.random() * 0.65);
+        pSeed[pi] = this.random();
+        pLoop[pi] = b.loop;
+
+        if (pi % trailStride === 0 && ti < totalTrails) {
+          const tk = ti * 6;
+          tOrigin[tk] = tOrigin[tk + 3] = b.origin[0];
+          tOrigin[tk + 1] = tOrigin[tk + 4] = b.origin[1];
+          tOrigin[tk + 2] = tOrigin[tk + 5] = b.origin[2];
+          tVel[tk] = tVel[tk + 3] = vx;
+          tVel[tk + 1] = tVel[tk + 4] = vy;
+          tVel[tk + 2] = tVel[tk + 5] = vz;
+          tCol[tk] = tCol[tk + 3] = col.r;
+          tCol[tk + 1] = tCol[tk + 4] = col.g;
+          tCol[tk + 2] = tCol[tk + 5] = col.b;
+          const tv = ti * 2;
+          tStart[tv] = tStart[tv + 1] = b.start;
+          tDur[tv] = tDur[tv + 1] = dur * 0.88;
+          tDrag[tv] = tDrag[tv + 1] = pDrag[pi];
+          tGrav[tv] = tGrav[tv + 1] = b.gravity;
+          tEnd[tv] = 0;
+          tEnd[tv + 1] = 1;
+          tLoop[tv] = tLoop[tv + 1] = b.loop;
+          ti++;
+        }
+        pi++;
       }
     }
-    const maxPts = 1400;
-    const sampled = pts.length <= maxPts ? pts : Array.from({ length: maxPts }, (_, i) => pts[Math.floor((i * pts.length) / maxPts)]);
-    const scale = 0.0136;
 
-    this.messageStart = new Float32Array(sampled.length * 3);
-    this.messageTarget = new Float32Array(sampled.length * 3);
-    const cur = new Float32Array(sampled.length * 3);
-    sampled.forEach((p, i) => {
-      const k = i * 3;
-      this.messageStart[k] = (this.random() - 0.5) * 1.1;
-      this.messageStart[k + 1] = 8.9 + (this.random() - 0.5) * 1.1;
-      this.messageStart[k + 2] = -23 + (this.random() - 0.5) * 1.4;
-      this.messageTarget[k] = (p.x - 600) * scale;
-      this.messageTarget[k + 1] = 9.6 - p.y * scale;
-      this.messageTarget[k + 2] = -23 + Math.sin(p.x * 0.04) * 0.12;
-      cur[k] = this.messageStart[k];
-      cur[k + 1] = this.messageStart[k + 1];
-      cur[k + 2] = this.messageStart[k + 2];
-    });
-    this.messageGeometry = new BufferGeometry();
-    this.messageGeometry.setAttribute("position", new BufferAttribute(cur, 3));
-    this.messageMaterial = new PointsMaterial({ color: 0xddebed, size: 0.068, transparent: true, opacity: 0, blending: 2, depthWrite: false });
-    this.messagePoints = new Points(this.messageGeometry, this.messageMaterial);
-    this.scene.add(this.messagePoints);
+    const ptGeo = new BufferGeometry();
+    ptGeo.setAttribute("position", new BufferAttribute(pDummy, 3));
+    ptGeo.setAttribute("aOrigin", new BufferAttribute(pOrigin, 3));
+    ptGeo.setAttribute("aVel", new BufferAttribute(pVel, 3));
+    ptGeo.setAttribute("aColor", new BufferAttribute(pCol, 3));
+    ptGeo.setAttribute("aStart", new BufferAttribute(pStart, 1));
+    ptGeo.setAttribute("aDur", new BufferAttribute(pDur, 1));
+    ptGeo.setAttribute("aDrag", new BufferAttribute(pDrag, 1));
+    ptGeo.setAttribute("aGravity", new BufferAttribute(pGrav, 1));
+    ptGeo.setAttribute("aSize", new BufferAttribute(pSize, 1));
+    ptGeo.setAttribute("aSeed", new BufferAttribute(pSeed, 1));
+    ptGeo.setAttribute("aLoop", new BufferAttribute(pLoop, 1));
+
+    this.fwPointUniforms = {
+      uTime: { value: 0 },
+      uPixelRatio: { value: dpr },
+    };
+    const fwPoints = new Points(
+      ptGeo,
+      new ShaderMaterial({
+        uniforms: this.fwPointUniforms,
+        vertexShader: FW_POINT_VERT,
+        fragmentShader: FW_POINT_FRAG,
+        transparent: true,
+        depthWrite: false,
+        blending: 2,
+      })
+    );
+    fwPoints.frustumCulled = false;
+
+    const trGeo = new BufferGeometry();
+    trGeo.setAttribute("position", new BufferAttribute(tDummy, 3));
+    trGeo.setAttribute("aOrigin", new BufferAttribute(tOrigin, 3));
+    trGeo.setAttribute("aVel", new BufferAttribute(tVel, 3));
+    trGeo.setAttribute("aColor", new BufferAttribute(tCol, 3));
+    trGeo.setAttribute("aStart", new BufferAttribute(tStart, 1));
+    trGeo.setAttribute("aDur", new BufferAttribute(tDur, 1));
+    trGeo.setAttribute("aDrag", new BufferAttribute(tDrag, 1));
+    trGeo.setAttribute("aGravity", new BufferAttribute(tGrav, 1));
+    trGeo.setAttribute("aEnd", new BufferAttribute(tEnd, 1));
+    trGeo.setAttribute("aLoop", new BufferAttribute(tLoop, 1));
+
+    this.fwTrailUniforms = { uTime: { value: 0 } };
+    const fwTrails = new LineSegments(
+      trGeo,
+      new ShaderMaterial({
+        uniforms: this.fwTrailUniforms,
+        vertexShader: FW_TRAIL_VERT,
+        fragmentShader: FW_TRAIL_FRAG,
+        transparent: true,
+        depthWrite: false,
+        blending: 2,
+      })
+    );
+    fwTrails.frustumCulled = false;
+
+    this.scene.add(fwTrails, fwPoints);
   }
 
   resize() {
     if (!this.renderer) return;
-    this.width = innerWidth;
-    this.height = innerHeight;
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.45));
-    this.renderer.setSize(this.width, this.height, false);
-    this.camera.aspect = this.width / this.height;
+    const w = innerWidth;
+    const h = innerHeight;
+    const isMobile = w <= 760;
+    const dpr = Math.min(devicePixelRatio || 1, isMobile ? 1.25 : 2);
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / Math.max(1, h);
     this.camera.updateProjectionMatrix();
-    this.renderState(this.active ? this.lastTime || 9 : 0);
-  }
-
-  updateRain(t) {
-    const arr = this.rainGeometry.attributes.position.array;
-    const drops = this.rainDrops;
-    for (let i = 0; i < drops.length; i++) {
-      const d = drops[i];
-      const y = (((d.y - t * d.speed) % 25) + 25) % 25;
-      const k = i * 6;
-      arr[k] = d.x;
-      arr[k + 1] = y;
-      arr[k + 2] = d.z;
-      arr[k + 3] = d.x - 0.065;
-      arr[k + 4] = y - d.length;
-      arr[k + 5] = d.z + 0.13;
-    }
-    this.rainGeometry.attributes.position.needsUpdate = true;
-
-    const drips = this.eaveDropData;
-    for (let i = 0; i < drips.length; i++) {
-      const d = drips[i];
-      const p = (t * d.speed + d.phase) % 1;
-      this._dripPos.set(d.x, 8.1 - p * 1.5, d.z);
-      this._dripScale.set(0.7, 2.1 + p * 1.5, 0.7);
-      this._dripMatrix.compose(this._dripPos, this._dripQuat, this._dripScale);
-      this.eaveDrips.setMatrixAt(i, this._dripMatrix);
-    }
-    this.eaveDrips.instanceMatrix.needsUpdate = true;
-  }
-
-  updateFirework(t, tl = sampleTimeline(t)) {
-    const p = tl.fireworkLaunchProgress;
-    const launching = p > 0 && t < 8.22;
-    if (launching) {
-      const y = 0.3 + easeInOutCubic(p) * (this.fireworkOrigin.y - 0.3);
-      const lp = this.launchGeometry.attributes.position.array;
-      lp[1] = y;
-      this.launchGeometry.attributes.position.needsUpdate = true;
-
-      const tp = this.trailGeometry.attributes.position.array;
-      tp[0] = this.fireworkOrigin.x;
-      tp[1] = y;
-      tp[2] = this.fireworkOrigin.z;
-      tp[3] = this.fireworkOrigin.x;
-      tp[4] = Math.max(0.2, y - 2.4);
-      tp[5] = this.fireworkOrigin.z;
-      this.trailGeometry.attributes.position.needsUpdate = true;
-
-      this.launchMaterial.opacity = tl.fireworkVisible ? 1 : 0;
-      this.trailMaterial.opacity = tl.fireworkVisible ? 0.94 : 0;
-    } else if (this.launchMaterial.opacity !== 0 || this.trailMaterial.opacity !== 0) {
-      this.launchMaterial.opacity = 0;
-      this.trailMaterial.opacity = 0;
-    }
-
-    let maxFlash = 0;
-    for (const s of this.fireworkShells) {
-      const localT = t - s.start;
-      const prog = clamp01(localT / s.duration);
-      const active = localT >= 0 && prog < 1;
-
-      if (!active) {
-        if (s.wasActive) {
-          s.wasActive = false;
-          s.material.opacity = 0;
-          s.trailMaterial.opacity = 0;
-          s.coreMaterial.opacity = 0;
-          s.flash.intensity = 0;
-        }
-        continue;
-      }
-
-      s.wasActive = true;
-      const eased = easeOutCubic(prog);
-      const posArr = s.geometry.attributes.position.array;
-      const trailArr = s.trailGeometry.attributes.position.array;
-      const count = posArr.length / 3;
-      const tailFactor = 0.72 + prog * 0.2;
-      const grav = prog * prog * s.gravity;
-
-      for (let i = 0; i < count; i++) {
-        const k = i * 3;
-        const px = s.origin.x + s.velocity[k] * eased;
-        const py = s.origin.y + s.velocity[k + 1] * eased - grav;
-        const pz = s.origin.z + s.velocity[k + 2] * eased;
-        posArr[k] = px;
-        posArr[k + 1] = py;
-        posArr[k + 2] = pz;
-
-        const m = i * 6;
-        trailArr[m] = s.origin.x + (px - s.origin.x) * tailFactor;
-        trailArr[m + 1] = s.origin.y + (py - s.origin.y) * tailFactor;
-        trailArr[m + 2] = s.origin.z + (pz - s.origin.z) * tailFactor;
-        trailArr[m + 3] = px;
-        trailArr[m + 4] = py;
-        trailArr[m + 5] = pz;
-      }
-      s.geometry.attributes.position.needsUpdate = true;
-      s.trailGeometry.attributes.position.needsUpdate = true;
-
-      const fade = (1 - prog) ** 0.42;
-      const flicker = 0.82 + Math.sin(t * 19 + s.start * 7) * 0.18;
-      s.material.opacity = fade * flicker;
-      s.trailMaterial.opacity = fade * fade * 0.94;
-      s.coreMaterial.opacity = Math.max(0, 1 - localT * 3.15);
-      const flash = Math.max(0, 1 - localT / 0.68);
-      s.flash.intensity = flash * s.flashStrength;
-      if (flash > maxFlash) maxFlash = flash;
-    }
-    this.fireworkIllumination = maxFlash;
-  }
-
-  updateMessage(t) {
-    if (t < 10.4) {
-      if (this.messageMaterial.opacity !== 0) this.messageMaterial.opacity = 0;
-      this.messageSettled = false;
-      return;
-    }
-    const morph = easeInOutCubic(clamp01((t - 10.7) / 2.35));
-    const fadeIn = clamp01((t - 10.45) / 0.6);
-
-    if (this.messageSettled && morph >= 1) return;
-
-    const arr = this.messageGeometry.attributes.position.array;
-    const count = arr.length / 3;
-    const inv = 1 - morph;
-    for (let i = 0; i < count; i++) {
-      const k = i * 3;
-      arr[k] = this.messageStart[k] * inv + this.messageTarget[k] * morph + Math.sin(t * 2.2 + i * 0.17) * 0.11 * inv;
-      arr[k + 1] = this.messageStart[k + 1] * inv + this.messageTarget[k + 1] * morph + Math.cos(t * 1.8 + i * 0.11) * 0.08 * inv;
-      arr[k + 2] = this.messageStart[k + 2] * inv + this.messageTarget[k + 2] * morph;
-    }
-    this.messageGeometry.attributes.position.needsUpdate = true;
-    this.messageMaterial.opacity = fadeIn * (0.58 - morph * 0.3);
-    if (morph >= 1 && fadeIn >= 1) this.messageSettled = true;
+    this.backdropUniforms.uAspect.value = w / Math.max(1, h);
+    this.fwPointUniforms.uPixelRatio.value = dpr;
+    this.rocketUniforms.uPixelRatio.value = dpr;
+    this.renderState(this.active ? this.lastTime : 0);
   }
 
   renderState(t) {
     if (!this.renderer) return;
     this.lastTime = t;
-    const tl = sampleTimeline(t);
-    const lookUp = tl.lookUp;
-    const bob = this.reducedMotion ? 0 : Math.sin(t * 5.2) * 0.025;
-    const camZ = 8.4 - Math.min(t * 0.58, 4.7);
 
-    this.camera.position.set(Math.sin(t * 2.15) * 0.055, 1.72 + bob, camZ);
-    this.cameraTarget.set(-1.8 * lookUp + Math.sin(t * 1.1) * 0.05, 2.15 + lookUp * 12.2, -29 - lookUp * 20);
+    const lookUp = easeInOutCubic(invLerp(t, 5.05, 1.3));
+    const launchP = invLerp(t, 6.35, 1.85);
+    const launching = launchP > 0 && t < 8.22;
+
+    // Gentle camera pan & tilt up toward the firework sky
+    const sway = this.reducedMotion ? 0 : Math.sin(t * 1.1) * 0.16;
+    this.camera.position.set(sway * (1 - lookUp * 0.4), 2.2 + lookUp * 1.2, 12.0 - Math.min(t * 0.18, 1.4));
+    this.cameraTarget.set(0, 3.6 + lookUp * 9.8, -24);
     this.camera.lookAt(this.cameraTarget);
 
-    const shake = clamp01(1 - Math.abs(t - 8.22) / 0.24);
-    this.camera.rotation.z += this.reducedMotion ? 0 : Math.sin(t * 2.55) * 0.0025 + shake * 0.0035;
-
-    const preFlash = clamp01(1 - Math.abs(t - 4.76) / 0.52) * 0.13;
-    const bolt1 = clamp01(1 - Math.abs(t - 5.05) / 0.105);
-    const bolt2 = clamp01(1 - Math.abs(t - 5.22) / 0.08) * 0.52;
+    // Lightning pulse synced with thunder audio (~4.9s - 5.3s)
+    const preFlash = clamp01(1 - Math.abs(t - 4.78) / 0.45) * 0.16;
+    const bolt1 = clamp01(1 - Math.abs(t - 5.05) / 0.1);
+    const bolt2 = clamp01(1 - Math.abs(t - 5.22) / 0.08) * 0.56;
     const bolt = Math.max(bolt1, bolt2);
-    const stormGlow = clamp01(preFlash + bolt);
+    const stormFlash = clamp01(preFlash + bolt);
 
-    this.lightningCoreMaterial.opacity = bolt;
-    this.lightningGlowMaterial.opacity = bolt * 0.58;
-    this.lightningLight.intensity = stormGlow * 118;
+    this.lightningCoreMat.opacity = bolt;
+    this.lightningGlowMat.opacity = bolt * 0.55;
 
-    this.updateFirework(t, tl);
-    const fw = this.fireworkIllumination;
+    // Compute aggregate sky glow from active firework bursts (pure scalar math, ~0.005ms)
+    let fwGlow = 0;
+    let glowX = 0.5;
+    let glowY = 0.68;
+    let glowHex = 0xffc980;
+    for (const b of this.burstMeta) {
+      let age = t - b.start;
+      if (b.loop > 0 && age >= 0) age = age % b.loop;
+      if (age >= 0 && age < 1.35) {
+        const strength = (1 - age / 1.35) ** 1.6 * (b.loop > 0 ? 0.58 : 1.0);
+        if (strength > fwGlow) {
+          fwGlow = strength;
+          glowX = b.screenPos[0];
+          glowY = b.screenPos[1];
+          glowHex = b.palette[0];
+        }
+      }
+    }
 
-    this.skyMaterial.color.setRGB(0.66 + stormGlow * 0.16 + fw * 0.12, 0.66 + stormGlow * 0.16 + fw * 0.07, 0.66 + stormGlow * 0.16 + fw * 0.025);
-    this.skyGlowMaterial.opacity = stormGlow * 0.86 + fw * 0.16;
-    this.hemi.intensity = 0.44 + stormGlow * 0.9 + fw * 0.48;
-    this.roadMaterial.emissiveIntensity = 0.018 + stormGlow * 0.19 + fw * 0.1;
-    this.scene.fog.color.setRGB(0.012 + stormGlow * 0.045 + fw * 0.032, 0.027 + stormGlow * 0.065 + fw * 0.02, 0.038 + stormGlow * 0.085 + fw * 0.012);
-    this.renderer.toneMappingExposure = 0.74 + stormGlow * 0.36 + fw * 0.2;
+    // Update GPU uniforms (zero buffer uploads!)
+    this.backdropUniforms.uTime.value = t;
+    this.backdropUniforms.uLookUp.value = lookUp;
+    this.backdropUniforms.uLightning.value = stormFlash;
+    this.backdropUniforms.uFwGlow.value = fwGlow;
+    this.backdropUniforms.uFwCenter.value.set(glowX, glowY);
+    this.backdropUniforms.uFwColor.value.setHex(glowHex);
 
-    this.updateRain(t);
-    this.rainMaterial.opacity = (this.reducedMotion ? 0.22 : 0.38 + stormGlow * 0.14 + fw * 0.12) * clamp01((t - 0.08) / 0.52);
-    this.updateMessage(t);
+    this.rainUniforms.uTime.value = t;
+    this.rainUniforms.uLookUp.value = lookUp;
+    this.rainUniforms.uOpacity.value = (this.reducedMotion ? 0.25 : 0.62) * clamp01((t - 0.05) / 0.6);
+    this.rainUniforms.uFlash.value = clamp01(stormFlash * 0.8 + fwGlow * 0.45);
+
+    this.rocketUniforms.uProgress.value = launchP;
+    this.rocketUniforms.uOpacity.value = launching ? 1.0 : 0.0;
+
+    this.fwPointUniforms.uTime.value = t;
+    this.fwTrailUniforms.uTime.value = t;
 
     const now = performance.now();
-    if (now - this._lastDatasetSync > 200 || t === 0) {
+    if (now - this._lastDatasetSync > 250 || t === 0) {
       this._lastDatasetSync = now;
       document.body.dataset.stormLookUp = lookUp.toFixed(3);
       document.body.dataset.stormLightning = bolt.toFixed(3);
       document.body.dataset.stormTime = t.toFixed(3);
-      document.body.dataset.stormFirework = tl.fireworkLaunchProgress.toFixed(3);
+      document.body.dataset.stormFirework = launchP.toFixed(3);
     }
 
     this.renderer.render(this.scene, this.camera);
@@ -1447,9 +1496,7 @@ class StormFinale {
     this.active = true;
     this.startedAt = performance.now();
     this.lastTime = 0;
-    this.lastRenderAt = 0;
     this.messageVisible = false;
-    this.messageSettled = false;
 
     document.body.classList.add("storm-sequence");
     document.body.classList.remove("storm-message-visible");
@@ -1459,7 +1506,7 @@ class StormFinale {
 
     if (this.reducedMotion) {
       this.revealMessage();
-      this.renderState(14);
+      this.renderState(9.4);
       return;
     }
     this.frame = requestAnimationFrame(this.render);
@@ -1470,7 +1517,6 @@ class StormFinale {
     cancelAnimationFrame(this.frame);
     this.frame = 0;
     this.messageVisible = false;
-    this.messageSettled = false;
     document.body.classList.remove("storm-sequence", "storm-message-visible");
     document.querySelector("#stormMessage")?.setAttribute("aria-hidden", "true");
     this.stopFinaleAudio();
@@ -1480,14 +1526,9 @@ class StormFinale {
   render(now) {
     if (!this.active) return;
     const t = (now - this.startedAt) / 1000;
-    // After fireworks & text finish (15.5s+), smoothly throttle idle rain to ~30fps to save GPU
-    if (t > 15.5 && now - this.lastRenderAt < 33) {
-      this.frame = requestAnimationFrame(this.render);
-      return;
-    }
-    this.lastRenderAt = now;
+    // Uncapped native refresh rate (full 120Hz smooth!)
     this.renderState(t);
-    if (t >= 13.45 && !this.messageVisible) this.revealMessage();
+    if (t >= 11.4 && !this.messageVisible) this.revealMessage();
     this.frame = requestAnimationFrame(this.render);
   }
 
@@ -1499,11 +1540,13 @@ class StormFinale {
     el.setAttribute("aria-hidden", "false");
     const p = el.querySelector("p");
     if (p) p.textContent = "七凉，生日快乐喵";
-    this.audio.rain.volume = 0.62;
+    this.audio.rain.volume = 0.58;
   }
 }
 
-/* ---------------- 4. Gift Stage (lightweight DOM + GSAP, no hidden 3D WebGL) ---------------- */
+/* ==========================================================================
+   4. GiftStage — Minimalist Zero-Text Photo Gift (120Hz Compositor Only)
+   ========================================================================== */
 class GiftStage {
   constructor(stageEl, handleEl, { reducedMotion = false, onOpen = () => {}, onAudioUnlock = () => {} } = {}) {
     this.stage = stageEl;
@@ -1608,8 +1651,8 @@ class GiftStage {
     }
     gsap
       .timeline()
-      .to(this, { progress: 1, duration: 0.42, ease: "power2.out", onUpdate: () => this.update() })
-      .call(this.onOpen, [], 0.65);
+      .to(this, { progress: 1, duration: 0.44, ease: "power2.out", onUpdate: () => this.update() })
+      .call(this.onOpen, [], 0.62);
   }
 
   startFriction() {
@@ -1646,7 +1689,9 @@ class GiftStage {
   }
 }
 
-/* ---------------- 5. Experience Controller ---------------- */
+/* ==========================================================================
+   5. Experience Controller
+   ========================================================================== */
 const assetUrl = (name) => new URL(name, import.meta.url).href;
 const IMG_OPENING = assetUrl("opening-BpYN14ce.jpg");
 const IMG_FIRST_LIGHT = assetUrl("first-light-Cv2_6zMF.jpg");
@@ -1773,7 +1818,7 @@ async function openSecretRoom() {
   document.body.classList.add("secret-room-open");
   atmosphere.setActive(false);
 
-  secretRoomPromise ||= import("./secret-room.js?v=20261212-3d").then(({ SecretRoom }) => {
+  secretRoomPromise ||= import("./secret-room.js?v=20261212-cinema").then(({ SecretRoom }) => {
     secretRoomInstance = new SecretRoom(document.querySelector("#secretRoomCanvas"), {
       reducedMotion: REDUCED_MOTION,
     });
@@ -1815,13 +1860,13 @@ function setLightRoomActive(active) {
     lightRoomInstance?.setActive(false);
     return;
   }
-  lightRoomPromise ||= import("./light-room.js?v=20261212-3d")
+  lightRoomPromise ||= import("./light-room.js?v=20261212-cinema")
     .then(({ LightRoom }) => {
       lightRoomInstance = new LightRoom(document.querySelector("#lightCanvas"));
       return lightRoomInstance;
     })
     .catch((err) => {
-      console.warn("HTML lighting module fallback enabled.", err);
+      console.warn("3D LightRoom fallback enabled.", err);
       document.documentElement.classList.add("light-failed");
       const helpSpan = document.querySelector(".light-help span");
       if (helpSpan) helpSpan.innerHTML = "当前设备使用静态光室<br>祝福内容仍然完整保留";
@@ -1857,10 +1902,8 @@ function applyPhase(index, { syncUrl = false, replace = false } = {}) {
   phaseIndexEl.textContent = String(index).padStart(2, "0");
   phaseLabelEl.textContent = PHASE_LABELS[index];
 
-  // Pause background WebGL when hidden behind opaque stages
-  atmosphere.setPhase(index);
-  atmosphere.setActive(index === 1 || index === 2);
-
+  // Background WebGL dust runs ONLY on Phase 01 Portal (keeps Phase 02 at pure 120Hz)
+  atmosphere.setActive(index === 1);
   memoryField.setActive(index === 2);
   setLightRoomActive(index === 3);
 
@@ -1870,6 +1913,7 @@ function applyPhase(index, { syncUrl = false, replace = false } = {}) {
   if (syncUrl) syncUrlPhase(index, replace);
 }
 
+/* Smooth cinematic darkroom fade transition (replaces harsh lime wipe) */
 function goToPhase(index, { syncUrl = true, replace = false } = {}) {
   if (index < 0 || index >= PHASES.length) return;
   if (index === currentPhase) {
@@ -1878,37 +1922,24 @@ function goToPhase(index, { syncUrl = true, replace = false } = {}) {
   }
   activeTimeline?.kill();
   const seq = ++transitionSeq;
-  const toFinale = index === 4;
-
-  setTransitioning(true);
-  gsap.set(transitionMask, {
-    autoAlpha: 1,
-    clipPath: toFinale ? "inset(0%)" : "circle(150% at 50% 50%)",
-    backgroundColor: toFinale ? "#05080c" : "#c7ff35",
-  });
-  applyPhase(index, { syncUrl, replace });
 
   if (REDUCED_MOTION) {
+    applyPhase(index, { syncUrl, replace });
     gsap.set(transitionMask, { autoAlpha: 0 });
     setTransitioning(false);
     return;
   }
 
+  setTransitioning(true);
   activeTimeline = gsap.timeline({
     onComplete: () => {
       if (seq === transitionSeq) setTransitioning(false);
     },
   });
-  if (toFinale) {
-    activeTimeline.to(transitionMask, { autoAlpha: 0, duration: 0.78, delay: 0.12, ease: "power2.out" });
-  } else {
-    activeTimeline
-      .to(transitionMask, { clipPath: "circle(0% at 50% 50%)", duration: 0.46, ease: "expo.inOut" })
-      .to(transitionMask, { autoAlpha: 0, duration: 0.16, ease: "power2.out" });
-  }
-  activeTimeline.call(() => {
-    if (seq === transitionSeq) setTransitioning(false);
-  });
+  activeTimeline
+    .to(transitionMask, { autoAlpha: 1, duration: 0.28, ease: "power2.in" })
+    .call(() => applyPhase(index, { syncUrl, replace }))
+    .to(transitionMask, { autoAlpha: 0, duration: index === 4 ? 0.72 : 0.48, delay: 0.06, ease: "power2.out" });
 }
 
 function openPhotoLightbox(item) {
@@ -1928,9 +1959,9 @@ function openPhotoLightbox(item) {
     removeEventListener("keydown", onKey);
     gsap.to(modal, {
       opacity: 0,
-      scale: 0.96,
-      duration: REDUCED_MOTION ? 0 : 0.32,
-      ease: "power3.in",
+      scale: 0.97,
+      duration: REDUCED_MOTION ? 0 : 0.28,
+      ease: "power2.in",
       onComplete: () => {
         modal.remove();
         if (currentPhase === 2) memoryField.setActive(true);
@@ -1947,11 +1978,11 @@ function openPhotoLightbox(item) {
   addEventListener("keydown", onKey);
   modal.querySelector("button").focus();
 
-  gsap.fromTo(modal, { opacity: 0 }, { opacity: 1, duration: REDUCED_MOTION ? 0 : 0.4 });
+  gsap.fromTo(modal, { opacity: 0 }, { opacity: 1, duration: REDUCED_MOTION ? 0 : 0.34 });
   gsap.fromTo(
     modal.querySelector("figure"),
-    { scale: 0.78, rotation: -3, filter: "blur(10px)" },
-    { scale: 1, rotation: 0, filter: "blur(0px)", duration: REDUCED_MOTION ? 0 : 0.75, ease: "expo.out" }
+    { scale: 0.88, y: 14 },
+    { scale: 1, y: 0, duration: REDUCED_MOTION ? 0 : 0.56, ease: "expo.out" }
   );
 }
 
@@ -1988,7 +2019,6 @@ soundToggleBtn.addEventListener("click", () => {
   if (!isMuted && !stormFinale.active) stormFinale.startMusicBox();
 });
 
-// Auto-unlock audio on first user gesture if user landed directly on a deep link (?phase=finale etc.)
 addEventListener(
   "pointerdown",
   () => {
@@ -2046,19 +2076,43 @@ addEventListener("keydown", (e) => {
   }
 });
 
-// Lightweight cursor using quickTo (no per-mousemove tween allocation)
+// 120Hz frame-rate-independent custom cursor (pure translate3d, zero gsap tween overhead)
 const cursorEl = document.querySelector(".cursor");
 if (cursorEl && matchMedia("(hover: hover) and (pointer: fine)").matches) {
-  const moveX = gsap.quickTo(cursorEl, "x", { duration: 0.16, ease: "power3.out" });
-  const moveY = gsap.quickTo(cursorEl, "y", { duration: 0.16, ease: "power3.out" });
+  let tx = innerWidth / 2;
+  let ty = innerHeight / 2;
+  let cx = tx;
+  let cy = ty;
+  let cursorFrame = 0;
+  let lastT = performance.now();
+
+  const tickCursor = (now) => {
+    const dt = Math.min(0.033, (now - lastT) / 1000 || 0.0083);
+    lastT = now;
+    const a = 1 - Math.exp(-22 * dt);
+    cx += (tx - cx) * a;
+    cy += (ty - cy) * a;
+    cursorEl.style.transform = `translate3d(${cx.toFixed(1)}px,${cy.toFixed(1)}px,0)`;
+    if (Math.abs(tx - cx) > 0.25 || Math.abs(ty - cy) > 0.25) {
+      cursorFrame = requestAnimationFrame(tickCursor);
+    } else {
+      cursorFrame = 0;
+    }
+  };
+
   addEventListener(
     "pointermove",
     (e) => {
-      moveX(e.clientX);
-      moveY(e.clientY);
+      tx = e.clientX;
+      ty = e.clientY;
+      if (!cursorFrame) {
+        lastT = performance.now();
+        cursorFrame = requestAnimationFrame(tickCursor);
+      }
     },
     { passive: true }
   );
+
   document.querySelectorAll("button, a").forEach((el) => {
     el.addEventListener("pointerenter", () => cursorEl.classList.add("is-hovering"));
     el.addEventListener("pointerleave", () => cursorEl.classList.remove("is-hovering"));
@@ -2073,6 +2127,6 @@ addEventListener("popstate", () => {
 const startPhase = Math.max(0, PHASES.indexOf(initialPhaseParam));
 applyPhase(startPhase);
 if (startPhase === 1 && !REDUCED_MOTION) {
-  gsap.from(".portal-copy > *", { y: 50, opacity: 0, filter: "blur(10px)", duration: 1.25, stagger: 0.11, ease: "expo.out", delay: 0.2 });
-  gsap.from(".scope-layer", { scale: 0.5, opacity: 0, duration: 1.6, stagger: 0.11, ease: "expo.out" });
+  gsap.from(".portal-copy > *", { y: 40, opacity: 0, duration: 1.05, stagger: 0.1, ease: "expo.out", delay: 0.16 });
+  gsap.from(".scope-layer", { scale: 0.62, opacity: 0, duration: 1.35, stagger: 0.1, ease: "expo.out" });
 }
