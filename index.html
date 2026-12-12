@@ -116,7 +116,7 @@
     </section>
 
     <section class="phase phase-light" id="light" data-phase="HIDDEN LIGHT" aria-hidden="true" inert>
-      <canvas id="lightCanvas">
+      <div class="light-stage" id="lightCanvas">
         <article class="light-surface" id="lightSurface">
           <header class="surface-head"><span>ARCHIVE / PRIVATE / 2026</span><strong>UNSENT<br>RECORDS</strong><span>MOVE THE LAMP</span></header>
           <div class="surface-stage">
@@ -137,10 +137,16 @@
           </div>
           <footer class="surface-foot"><span>KEEP SEARCHING</span><span>RECORDS / NOT A SOFTENED VERSION</span></footer>
         </article>
-      </canvas>
-      <div class="light-fallback" aria-hidden="true"></div>
+        <div class="light-darkness" aria-hidden="true"></div>
+        <div class="light-glow" aria-hidden="true"></div>
+        <div class="light-lamp" id="lightLamp" aria-hidden="true">
+          <i class="lamp-cord"></i>
+          <i class="lamp-shade"></i>
+          <i class="lamp-bulb"></i>
+        </div>
+      </div>
       <div class="light-overlay">
-        <div class="light-help"><i></i><span>按住并拖动灯具<br>照亮三段记录</span></div>
+        <div class="light-help"><i></i><span>移动或拖动灯具<br>照亮三段记录与数字</span></div>
       </div>
       <a class="kinetic-button light-next" id="openFinale" href="?phase=finale"><span>抵达最后坐标</span><i aria-hidden="true">↗</i></a>
     </section>

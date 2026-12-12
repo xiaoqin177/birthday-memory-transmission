@@ -1,37 +1,10 @@
-import {
-  Vector2,
-  Scene,
-  SRGBColorSpace,
-  SphereGeometry,
-  MeshStandardMaterial,
-  PlaneGeometry,
-  CylinderGeometry,
-  Group,
-  Texture,
-  Mesh,
-  MathUtils,
-  Vector3,
-  SpotLight,
-  DirectionalLight,
-  LinearFilter,
-  HemisphereLight,
-  WebGLRenderer,
-  Color,
-  Object3D,
-  Raycaster,
-  PointLight,
-  PerspectiveCamera,
-  CanvasTexture,
-  MeshBasicMaterial,
-} from "./vendor-three-gsap.js";
-
-const REVEAL_HOLD_MS = 1350;
-const DECAY_PER_SEC = 0.22;
+const REVEAL_HOLD_MS = 650;
+const DECAY_PER_SEC = 0.08;
 
 const SECRET_SPOTS = [
-  { selector: ".surface-photo-a", digit: "7", x: -4.83, y: 1.41, radiusX: 2.65, radiusY: 1.6, badgeX: -3.25, badgeY: 0.55 },
-  { selector: ".surface-photo-b", digit: "2", x: 4.81, y: 0.61, radiusX: 2.0, radiusY: 2.65, badgeX: 3.95, badgeY: 2.35 },
-  { selector: ".surface-photo-c", digit: "9", x: -0.33, y: -2.89, radiusX: 2.35, radiusY: 1.45, badgeX: 0.72, badgeY: -2.95 },
+  { selector: ".surface-photo-a", digit: "7" },
+  { selector: ".surface-photo-b", digit: "2" },
+  { selector: ".surface-photo-c", digit: "9" },
 ];
 
 const EXTRA_TOP_RECORDS = [
@@ -55,85 +28,47 @@ const EXTRA_TOP_RECORDS = [
   ["Q", "睡醒了吗"],
 ];
 
-function patchPolyfillTexElement() {
-  if (!window.__HTML_IN_CANVAS_POLYFILL__) return;
-  for (const Ctx of [globalThis.WebGLRenderingContext, globalThis.WebGL2RenderingContext]) {
-    if (!Ctx) continue;
-    const proto = Ctx.prototype;
-    const orig = proto.texElementImage2D;
-    if (!orig || orig.length !== 3) continue;
-    Object.defineProperty(proto, "texElementImage2D", {
-      configurable: true,
-      writable: true,
-      value(target, level, internalformat, format, type, element) {
-        orig.call(this, target, level, internalformat, format, type, element);
-      },
-    });
-  }
-}
-
-function createDigitPlane(digit) {
-  const c = document.createElement("canvas");
-  c.width = 256;
-  c.height = 256;
-  const ctx = c.getContext("2d");
-  ctx.clearRect(0, 0, 256, 256);
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.shadowColor = "rgba(255, 174, 96, 0.9)";
-  ctx.shadowBlur = 28;
-  ctx.fillStyle = "#ffe6c4";
-  ctx.font = '700 148px "IBM Plex Mono", monospace';
-  ctx.fillText(digit, 128, 132);
-
-  const tex = new CanvasTexture(c);
-  tex.colorSpace = SRGBColorSpace;
-  tex.minFilter = LinearFilter;
-  tex.magFilter = LinearFilter;
-  tex.generateMipmaps = false;
-
-  const mat = new MeshBasicMaterial({
-    map: tex,
-    transparent: true,
-    opacity: 0.02,
-    depthWrite: false,
-    toneMapped: false,
-  });
-  const mesh = new Mesh(new PlaneGeometry(1.45, 1.45), mat);
-  mesh.position.z = 0.06;
-  return { mesh, mat };
-}
+const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 
 export class LightRoom {
-  constructor(canvas) {
-    this.canvas = canvas;
-    this.source = canvas.querySelector("#lightSurface");
-    this.installAdditionalRecords();
+  constructor(stageEl) {
+    this.stage = stageEl;
+    this.surface = stageEl.querySelector("#lightSurface");
+    this.lampEl = stageEl.querySelector("#lightLamp");
+    this.helpEl = document.querySelector(".light-help span");
+    this.active = false;
+    this.running = false;
+    this.dragging = false;
+    this.pointerId = undefined;
+    this.frame = 0;
+    this.lastTime = 0;
+
+    // Normalized viewport coordinates [0..1]
+    this.target = { x: 0.5, y: 0.44 };
+    this.current = { x: 0.5, y: 0.44 };
+    this.vel = { x: 0, y: 0 };
+    this.angle = 0;
+
     this.secretDigits = [];
     this.secretCodeFound = false;
-    this.active = false;
-    this.ready = false;
-    this.running = false;
-    this.initPromise = null;
-    this.dragging = false;
-    this.pointer = new Vector2();
-    this.raycaster = new Raycaster();
-    this.lampTarget = new Vector3(0, 1, 4.1);
-    this.lampCurrent = new Vector3(0, 1, 4.1);
-    this.velocity = new Vector3();
-    this._tmpVec = new Vector3();
-    this._tmpColor = new Color();
-    this._lastDatasetSync = 0;
+    this.lastFoundCount = -1;
 
-    this.boundMove = (e) => this.onPointerMove(e);
-    this.boundDown = (e) => this.onPointerDown(e);
-    this.boundUp = () => this.onPointerUp();
     this.boundResize = () => this.resize();
+    this.boundDown = (e) => this.onPointerDown(e);
+    this.boundMove = (e) => this.onPointerMove(e);
+    this.boundUp = (e) => this.onPointerUp(e);
     this.boundVisibility = () => this.onVisibilityChange();
+    this.render = this.render.bind(this);
+
+    this.installAdditionalRecords();
+    this.installSecretCode();
+    this.bind();
+    this.resize();
+    this.stage.classList.add("is-ready");
   }
 
   installAdditionalRecords() {
-    if (!this.source || this.source.querySelector(".top-records")) return;
+    if (!this.surface || this.surface.querySelector(".top-records")) return;
     const container = document.createElement("div");
     container.className = "top-records";
     container.setAttribute("aria-hidden", "true");
@@ -143,346 +78,233 @@ export class LightRoom {
       span.textContent = text;
       container.append(span);
     }
-    this.source.append(container);
+    this.surface.append(container);
   }
 
-  async init() {
-    if (this.ready) return true;
-    this.initPromise ||= this.initialize();
-    return this.initPromise;
-  }
-
-  async initialize() {
-    try {
-      this.canvas.setAttribute("layoutsubtree", "");
-      await document.fonts.ready;
-      await Promise.all([...this.source.querySelectorAll("img")].map((img) => this.waitForImage(img)));
-      const { installHtmlInCanvasPolyfill } = await import("./polyfill-CFywdDqd.js");
-      installHtmlInCanvasPolyfill();
-      patchPolyfillTexElement();
-      this.buildScene();
-      this.disableOverlayHitTesting();
-      // Paint static HTML texture once during initialization; never mutate DOM during drag!
-      this.canvas.requestPaint?.();
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-      this.canvas.requestPaint?.();
-      this.bind();
-      this.ready = true;
-      this.canvas.classList.add("is-ready");
-      return true;
-    } catch (err) {
-      console.warn("HTML lighting fallback enabled.", err);
-      document.documentElement.classList.add("light-failed");
-      const helpSpan = document.querySelector(".light-help span");
-      if (helpSpan) {
-        helpSpan.innerHTML = "当前设备使用静态光室<br>祝福内容仍然完整保留";
+  installSecretCode() {
+    if (!this.surface) return;
+    this.secretDigits = [];
+    for (const spot of SECRET_SPOTS) {
+      const photo = this.surface.querySelector(spot.selector);
+      if (!photo) continue;
+      let badge = photo.querySelector(".light-photo-code");
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = "light-photo-code";
+        badge.dataset.secretPhotoDigit = spot.digit;
+        badge.setAttribute("aria-hidden", "true");
+        badge.textContent = spot.digit;
+        photo.append(badge);
       }
-      return false;
-    }
-  }
-
-  disableOverlayHitTesting() {
-    for (const el of document.querySelectorAll('body > div[style*="transform-style: preserve-3d"]')) {
-      el.style.pointerEvents = "none";
-      el.style.visibility = this.active ? "visible" : "hidden";
-    }
-  }
-
-  waitForImage(img) {
-    if (img.complete) {
-      return img.naturalWidth > 0
-        ? img.decode().catch(() => {})
-        : Promise.reject(new Error(`Image failed: ${img.currentSrc || img.src}`));
-    }
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => done(new Error(`Image timed out: ${img.currentSrc || img.src}`)), 8000);
-      const done = (err) => {
-        clearTimeout(timer);
-        img.removeEventListener("load", onLoad);
-        img.removeEventListener("error", onError);
-        err ? reject(err) : resolve();
-      };
-      const onLoad = () => done();
-      const onError = () => done(new Error(`Image failed: ${img.currentSrc || img.src}`));
-      img.addEventListener("load", onLoad, { once: true });
-      img.addEventListener("error", onError, { once: true });
-    });
-  }
-
-  buildScene() {
-    this.renderer = new WebGLRenderer({
-      canvas: this.canvas,
-      antialias: true,
-      alpha: false,
-      powerPreference: "high-performance",
-    });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, innerWidth < 720 ? 1.15 : 1.45));
-    this.renderer.outputColorSpace = SRGBColorSpace;
-    this.renderer.toneMapping = 4;
-    this.renderer.toneMappingExposure = 0.75;
-    this.renderer.setClearColor(0x020207, 1);
-
-    this.scene = new Scene();
-    this.camera = new PerspectiveCamera(38, 1, 0.1, 60);
-    this.camera.position.set(0, 0, 14.8);
-
-    this.texture = new Texture(this.source);
-    this.texture.colorSpace = SRGBColorSpace;
-    this.texture.minFilter = LinearFilter;
-    this.texture.magFilter = LinearFilter;
-    this.texture.generateMipmaps = false;
-
-    const pageMat = new MeshStandardMaterial({
-      map: this.texture,
-      emissiveMap: this.texture,
-      emissive: 0xffffff,
-      emissiveIntensity: 0.022,
-      roughness: 0.9,
-      metalness: 0.02,
-      color: 0xffffff,
-    });
-    this.page = new Mesh(new PlaneGeometry(1, 1), pageMat);
-    this.scene.add(this.page);
-
-    // 3D glowing secret digits rendered directly in WebGL (zero DOM/polyfill repaint during drag!)
-    this.secretDigits = SECRET_SPOTS.map((spot) => {
-      const { mesh, mat } = createDigitPlane(spot.digit);
-      mesh.position.set(spot.badgeX, spot.badgeY, 0.08);
-      this.scene.add(mesh);
-      return {
+      this.secretDigits.push({
         ...spot,
-        mesh,
-        mat,
+        photo,
+        badge,
         progress: 0,
-        reveal: 0,
         found: false,
-      };
-    });
-
-    this.scene.add(new HemisphereLight(0x35415c, 0x010103, 0.11));
-    const fill = new DirectionalLight(0x596db8, 0.085);
-    fill.position.set(-3, 5, 8);
-    this.scene.add(fill);
-
-    this.lamp = new Group();
-    const cord = new Mesh(
-      new CylinderGeometry(0.018, 0.018, 2.1, 10),
-      new MeshStandardMaterial({ color: 0x15151a, roughness: 0.45, metalness: 0.8 })
-    );
-    cord.position.y = 1.05;
-    const shade = new Mesh(
-      new CylinderGeometry(0.2, 0.72, 0.46, 36, 1, true),
-      new MeshStandardMaterial({ color: 0x15151a, roughness: 0.25, metalness: 0.85, side: 2 })
-    );
-    shade.position.y = -0.15;
-    const bulb = new Mesh(
-      new SphereGeometry(0.13, 18, 12),
-      new MeshStandardMaterial({ color: 0xffe9bc, emissive: 0xff9a43, emissiveIntensity: 1.45 })
-    );
-    bulb.position.y = -0.33;
-    this.lamp.add(cord, shade, bulb);
-    this.scene.add(this.lamp);
-
-    this.spot = new SpotLight(0xffc389, 98, 20, MathUtils.degToRad(33), 0.68, 2);
-    this.point = new PointLight(0xffa77c, 0.44, 3.2, 2);
-    this.spotTarget = new Object3D();
-    this.scene.add(this.spot, this.point, this.spotTarget);
-    this.spot.target = this.spotTarget;
-
-    this.resize();
+        rect: null,
+      });
+    }
   }
 
   bind() {
     addEventListener("resize", this.boundResize);
     document.addEventListener("visibilitychange", this.boundVisibility);
-    this.canvas.addEventListener("pointerdown", this.boundDown);
+    this.stage.addEventListener("pointerdown", this.boundDown);
     addEventListener("pointermove", this.boundMove, { passive: false });
     addEventListener("pointerup", this.boundUp);
     addEventListener("pointercancel", this.boundUp);
   }
 
   setActive(active) {
+    if (this.active === active) return;
     this.active = active;
-    this.disableOverlayHitTesting();
     if (active) {
-      this.init().then((ok) => {
-        if (!ok || !this.active) return;
-        this.resize();
-        if (!this.running) {
-          this.running = true;
-          this.clock = performance.now();
-          this.render();
-        }
-      });
+      this.resize();
+      this.running = true;
+      this.lastTime = performance.now();
+      this.applyVisuals();
+      if (!this.frame) this.frame = requestAnimationFrame(this.render);
     } else {
       this.dragging = false;
       this.running = false;
+      if (this.frame) {
+        cancelAnimationFrame(this.frame);
+        this.frame = 0;
+      }
     }
   }
 
   resize() {
-    if (!this.renderer) return;
-    const w = innerWidth;
-    const h = innerHeight;
-    this.renderer.setSize(w, h, false);
-    this.camera.aspect = w / h;
-    const style = getComputedStyle(this.source);
-    const pageW = ((parseFloat(style.width) || 1440) / (parseFloat(style.height) || 900)) * 10;
-    if (this.pageWidth !== pageW) {
-      this.page.geometry.dispose();
-      this.page.geometry = new PlaneGeometry(pageW, 10);
-      this.pageWidth = pageW;
+    if (!this.surface) return;
+    const vw = innerWidth;
+    const vh = innerHeight;
+    const baseW = vw <= 760 ? 720 : 1440;
+    const baseH = vw <= 760 ? 1180 : 900;
+    const padX = vw <= 760 ? 0.96 : 0.94;
+    const padY = vw <= 760 ? 0.9 : 0.9;
+    const scale = Math.min((vw * padX) / baseW, (vh * padY) / baseH);
+    this.surface.style.setProperty("--surface-scale", scale.toFixed(4));
+    this.cachePhotoRects();
+  }
+
+  cachePhotoRects() {
+    for (const item of this.secretDigits) {
+      item.rect = item.photo.getBoundingClientRect();
     }
-    const vFov = MathUtils.degToRad(this.camera.fov);
-    const hFov = 2 * Math.atan(Math.tan(vFov / 2) * this.camera.aspect);
-    const distV = 5 / Math.tan(vFov / 2);
-    const distH = pageW / 2 / Math.tan(hFov / 2);
-    this.camera.position.z = Math.max(distV, distH) + 1.1;
-    this.camera.updateProjectionMatrix();
   }
 
   onVisibilityChange() {
+    if (!this.active) return;
     if (document.hidden) {
       this.running = false;
-      return;
-    }
-    if (this.active && this.ready && !this.running) {
+      cancelAnimationFrame(this.frame);
+      this.frame = 0;
+    } else if (!this.frame) {
       this.running = true;
-      this.clock = performance.now();
-      this.render();
+      this.lastTime = performance.now();
+      this.frame = requestAnimationFrame(this.render);
     }
+  }
+
+  setTargetFromEvent(e) {
+    const nx = clamp(e.clientX / Math.max(1, innerWidth), 0.04, 0.96);
+    const ny = clamp(e.clientY / Math.max(1, innerHeight), 0.08, 0.94);
+    this.vel.x = (nx - this.target.x) * 0.35;
+    this.vel.y = (ny - this.target.y) * 0.35;
+    this.target.x = nx;
+    this.target.y = ny;
   }
 
   onPointerDown(e) {
-    if (!this.active || !this.ready) return;
+    if (!this.active) return;
+    if (e.target.closest("a, button")) return;
     this.dragging = true;
     this.pointerId = e.pointerId;
-    this.canvas.setPointerCapture?.(e.pointerId);
-    this.setLampFromPointer(e);
+    this.stage.setPointerCapture?.(e.pointerId);
+    this.cachePhotoRects();
+    this.setTargetFromEvent(e);
   }
 
   onPointerMove(e) {
-    if (!this.active || !this.ready || !this.dragging) return;
-    e.preventDefault();
-    this.setLampFromPointer(e);
+    if (!this.active) return;
+    if (this.dragging) {
+      e.preventDefault();
+      this.setTargetFromEvent(e);
+    } else if (e.pointerType === "mouse") {
+      // Gentle hover follow on desktop so users don't even have to fight dragging
+      this.target.x = clamp(e.clientX / Math.max(1, innerWidth), 0.05, 0.95);
+      this.target.y = clamp(e.clientY / Math.max(1, innerHeight), 0.08, 0.94);
+    }
   }
 
-  onPointerUp() {
+  onPointerUp(e) {
+    if (!this.dragging) return;
+    if (this.pointerId !== undefined && e.pointerId !== this.pointerId) return;
     this.dragging = false;
-    if (this.pointerId !== undefined && this.canvas.hasPointerCapture?.(this.pointerId)) {
-      this.canvas.releasePointerCapture(this.pointerId);
+    if (this.pointerId !== undefined && this.stage.hasPointerCapture?.(this.pointerId)) {
+      this.stage.releasePointerCapture(this.pointerId);
     }
     this.pointerId = undefined;
   }
 
-  setLampFromPointer(e) {
-    const rect = this.canvas.getBoundingClientRect();
-    const nx = (e.clientX - rect.left) / rect.width;
-    const ny = (e.clientY - rect.top) / rect.height;
-    this.pointer.set(nx * 2 - 1, -(ny * 2 - 1));
-    this.raycaster.setFromCamera(this.pointer, this.camera);
-    const hit = this.raycaster.intersectObject(this.page, false)[0];
-    if (!hit) return;
-    this._tmpVec.set(hit.point.x, Math.min(4.2, hit.point.y + 2.9), 4.15);
-    this.velocity.copy(this._tmpVec).sub(this.lampTarget).multiplyScalar(0.14);
-    this.lampTarget.copy(this._tmpVec);
-  }
-
-  render = () => {
-    if (!this.running || !this.renderer) return;
-    const now = performance.now();
-    const dt = Math.min(0.033, (now - this.clock) / 1000 || 0.016);
-    this.clock = now;
+  render(now) {
+    if (!this.running || !this.active) {
+      this.frame = 0;
+      return;
+    }
+    const dt = Math.min(0.033, (now - this.lastTime) / 1000 || 0.016);
+    this.lastTime = now;
 
     if (!this.dragging) {
-      this.velocity.y -= 1.8 * dt;
-      this.velocity.multiplyScalar(0.985);
-      this.lampTarget.addScaledVector(this.velocity, dt * 26);
-      this.lampTarget.x += (0 - this.lampTarget.x) * 0.0025;
-      this.lampTarget.y += (1.4 - this.lampTarget.y) * 0.003;
-      this.lampTarget.x = MathUtils.clamp(this.lampTarget.x, -5.8, 5.8);
-      this.lampTarget.y = MathUtils.clamp(this.lampTarget.y, -2.5, 4.5);
+      this.vel.x *= 0.9;
+      this.vel.y *= 0.9;
+      this.target.x = clamp(this.target.x + this.vel.x * dt * 12, 0.05, 0.95);
+      this.target.y = clamp(this.target.y + this.vel.y * dt * 12, 0.08, 0.94);
     }
 
-    this.lampCurrent.lerp(this.lampTarget, this.dragging ? 0.2 : 0.08);
-    this.lamp.position.copy(this.lampCurrent);
+    const follow = this.dragging ? 0.24 : 0.14;
+    const prevX = this.current.x;
+    this.current.x += (this.target.x - this.current.x) * follow;
+    this.current.y += (this.target.y - this.current.y) * follow;
 
-    const rotX = (this.lampTarget.y - this.lampCurrent.y) * 0.14;
-    const rotZ = -(this.lampTarget.x - this.lampCurrent.x) * 0.11;
-    this.lamp.rotation.x += (rotX - this.lamp.rotation.x) * 0.08;
-    this.lamp.rotation.z += (rotZ - this.lamp.rotation.z) * 0.08;
+    const targetAngle = clamp((prevX - this.current.x) * 420, -18, 18);
+    this.angle += (targetAngle - this.angle) * 0.14;
 
-    this.spot.position.set(this.lampCurrent.x, this.lampCurrent.y - 0.35, this.lampCurrent.z);
-    this.point.position.copy(this.spot.position);
-    this.spotTarget.position.set(this.lampCurrent.x * 0.98, this.lampCurrent.y - 3.15, 0);
+    this.applyVisuals();
+    this.updateSecretDigits(dt);
 
-    this.updateSecretDigits(dt, now);
+    this.frame = requestAnimationFrame(this.render);
+  }
 
-    const targetEmissive = this.secretCodeFound ? 0.062 : 0.022;
-    this.page.material.emissiveIntensity +=
-      (targetEmissive - this.page.material.emissiveIntensity) * (1 - Math.exp(-dt * 2.6));
+  applyVisuals() {
+    const px = this.current.x * innerWidth;
+    const py = this.current.y * innerHeight;
+    this.stage.style.setProperty("--lamp-x", `${px.toFixed(1)}px`);
+    this.stage.style.setProperty("--lamp-y", `${py.toFixed(1)}px`);
+    this.stage.style.setProperty("--lamp-hue", `${Math.round(28 + this.current.x * 16)}`);
 
-    const hueT = MathUtils.clamp(this.lampCurrent.x / 12 + 0.5, 0, 1);
-    this._tmpColor.setHSL(0.02 + hueT * 0.7, 0.82, 0.68);
-    this.spot.color.lerp(this._tmpColor, 0.035);
-    this.point.color.copy(this.spot.color);
-
-    this.renderer.render(this.scene, this.camera);
-    if (this.active) {
-      requestAnimationFrame(this.render);
-    } else {
-      this.running = false;
+    if (this.lampEl) {
+      const lampY = Math.max(54, py - 88);
+      this.lampEl.style.transform = `translate3d(${px.toFixed(1)}px, ${lampY.toFixed(1)}px, 0) rotate(${this.angle.toFixed(2)}deg)`;
     }
-  };
+  }
 
-  updateSecretDigits(dt, now) {
+  updateSecretDigits(dt) {
     if (!this.secretDigits.length) return;
-    let changed = false;
+    const lx = this.current.x * innerWidth;
+    const ly = this.current.y * innerHeight;
+    const beamRadius = Math.max(190, Math.min(innerWidth, innerHeight) * 0.32);
 
+    let foundCount = 0;
     for (const item of this.secretDigits) {
-      const dist = Math.hypot(
-        (this.spotTarget.position.x - item.x) / item.radiusX,
-        (this.spotTarget.position.y - item.y) / item.radiusY
-      );
-      const light = MathUtils.clamp(1 - dist, 0, 1);
-      const charging = this.dragging && light > 0.34;
+      if (!item.rect || item.rect.width === 0) item.rect = item.photo.getBoundingClientRect();
+      const r = item.rect;
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      const rx = Math.max(r.width * 0.72, beamRadius * 0.65);
+      const ry = Math.max(r.height * 0.72, beamRadius * 0.65);
+      const dist = Math.hypot((lx - cx) / rx, (ly - cy) / ry);
+      const light = clamp(1 - dist * 0.85, 0, 1);
+      const lit = light > 0.28;
 
       if (!item.found) {
-        const delta = charging ? (dt * 1000) / REVEAL_HOLD_MS : -dt * DECAY_PER_SEC;
-        const nextProgress = MathUtils.clamp(item.progress + delta, 0, 1);
-        if (nextProgress !== item.progress) {
-          item.progress = nextProgress;
-          changed = true;
-        }
+        const delta = lit ? (dt * 1000) / REVEAL_HOLD_MS : -dt * DECAY_PER_SEC;
+        item.progress = clamp(item.progress + delta, 0, 1);
         if (item.progress >= 0.999) {
           item.progress = 1;
           item.found = true;
-          changed = true;
         }
       }
+      if (item.found) foundCount++;
 
-      const reveal = item.found ? 1 : item.progress ** 1.35;
-      item.reveal = reveal;
-      const pulse = charging ? 0.06 * Math.sin(now * 0.012) : 0;
-      item.mat.opacity = MathUtils.clamp(0.018 + light * 0.08 + reveal * 0.92 + pulse, 0, 1);
-      const scale = 0.9 + reveal * 0.16;
-      item.mesh.scale.setScalar(scale);
+      const reveal = item.found ? 1 : item.progress ** 1.15;
+      const opacity = clamp(light * 0.55 + reveal * 0.95, 0, 1);
+      item.badge.style.opacity = opacity.toFixed(3);
+      item.badge.style.setProperty("--digit-reveal", reveal.toFixed(3));
+      item.badge.dataset.revealed = item.found ? "true" : "false";
     }
 
-    const allFound = this.secretDigits.every((d) => d.found);
-    if (allFound !== this.secretCodeFound) {
+    const allFound = foundCount === this.secretDigits.length;
+    if (foundCount !== this.lastFoundCount) {
+      this.lastFoundCount = foundCount;
       this.secretCodeFound = allFound;
-      changed = true;
-    }
-
-    if (changed || now - this._lastDatasetSync > 250) {
-      this._lastDatasetSync = now;
-      document.body.dataset.secretCodeFound = String(this.secretCodeFound);
+      this.stage.classList.toggle("all-secrets-found", allFound);
+      document.body.dataset.secretCodeFound = String(allFound);
       document.body.dataset.secretCodeDigits = this.secretDigits
         .filter((d) => d.found)
         .map((d) => d.digit)
         .join("");
-      document.body.dataset.secretCodeProgress = this.secretDigits.map((d) => d.progress.toFixed(3)).join(",");
+
+      if (this.helpEl) {
+        if (allFound) {
+          this.helpEl.innerHTML = `三处数字已全部点亮<br><strong>7 · 2 · 9</strong>（回到礼盒左上角）`;
+        } else {
+          const dots = this.secretDigits.map((d) => (d.found ? d.digit : "·")).join(" ");
+          this.helpEl.innerHTML = `移动或拖动灯具照亮三张照片<br>已发现坐标：${dots}`;
+        }
+      }
     }
+    document.body.dataset.secretCodeProgress = this.secretDigits.map((d) => d.progress.toFixed(3)).join(",");
   }
 }
