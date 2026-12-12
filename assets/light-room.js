@@ -187,15 +187,9 @@ export class LightRoom {
   }
 
   onPointerMove(e) {
-    if (!this.active) return;
-    if (this.dragging) {
-      e.preventDefault();
-      this.setTargetFromEvent(e);
-    } else if (e.pointerType === "mouse") {
-      // Gentle hover follow on desktop so users don't even have to fight dragging
-      this.target.x = clamp(e.clientX / Math.max(1, innerWidth), 0.05, 0.95);
-      this.target.y = clamp(e.clientY / Math.max(1, innerHeight), 0.08, 0.94);
-    }
+    if (!this.active || !this.dragging) return;
+    e.preventDefault();
+    this.setTargetFromEvent(e);
   }
 
   onPointerUp(e) {
@@ -217,19 +211,25 @@ export class LightRoom {
     this.lastTime = now;
 
     if (!this.dragging) {
-      this.vel.x *= 0.9;
-      this.vel.y *= 0.9;
-      this.target.x = clamp(this.target.x + this.vel.x * dt * 12, 0.05, 0.95);
-      this.target.y = clamp(this.target.y + this.vel.y * dt * 12, 0.08, 0.94);
+      // Restore original pendulum inertia + gentle gravity drift when released
+      this.vel.y += 0.14 * dt;
+      this.vel.x *= 0.965;
+      this.vel.y *= 0.965;
+      this.target.x += this.vel.x * dt * 16;
+      this.target.y += this.vel.y * dt * 16;
+      this.target.x += (0.5 - this.target.x) * 0.004;
+      this.target.y += (0.52 - this.target.y) * 0.005;
+      this.target.x = clamp(this.target.x, 0.06, 0.94);
+      this.target.y = clamp(this.target.y, 0.1, 0.9);
     }
 
-    const follow = this.dragging ? 0.24 : 0.14;
+    const follow = this.dragging ? 0.2 : 0.085;
     const prevX = this.current.x;
     this.current.x += (this.target.x - this.current.x) * follow;
     this.current.y += (this.target.y - this.current.y) * follow;
 
-    const targetAngle = clamp((prevX - this.current.x) * 420, -18, 18);
-    this.angle += (targetAngle - this.angle) * 0.14;
+    const targetAngle = clamp((prevX - this.current.x) * 520, -24, 24);
+    this.angle += (targetAngle - this.angle) * 0.1;
 
     this.applyVisuals();
     this.updateSecretDigits(dt);
@@ -301,7 +301,7 @@ export class LightRoom {
           this.helpEl.innerHTML = `三处数字已全部点亮<br><strong>7 · 2 · 9</strong>（回到礼盒左上角）`;
         } else {
           const dots = this.secretDigits.map((d) => (d.found ? d.digit : "·")).join(" ");
-          this.helpEl.innerHTML = `移动或拖动灯具照亮三张照片<br>已发现坐标：${dots}`;
+          this.helpEl.innerHTML = `按住并拖动灯具照亮三张照片<br>已发现坐标：${dots}`;
         }
       }
     }
