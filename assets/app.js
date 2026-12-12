@@ -1773,7 +1773,7 @@ async function openSecretRoom() {
   document.body.classList.add("secret-room-open");
   atmosphere.setActive(false);
 
-  secretRoomPromise ||= import("./secret-room.js").then(({ SecretRoom }) => {
+  secretRoomPromise ||= import("./secret-room.js?v=20261212-3d").then(({ SecretRoom }) => {
     secretRoomInstance = new SecretRoom(document.querySelector("#secretRoomCanvas"), {
       reducedMotion: REDUCED_MOTION,
     });
@@ -1815,7 +1815,7 @@ function setLightRoomActive(active) {
     lightRoomInstance?.setActive(false);
     return;
   }
-  lightRoomPromise ||= import("./light-room.js")
+  lightRoomPromise ||= import("./light-room.js?v=20261212-3d")
     .then(({ LightRoom }) => {
       lightRoomInstance = new LightRoom(document.querySelector("#lightCanvas"));
       return lightRoomInstance;
